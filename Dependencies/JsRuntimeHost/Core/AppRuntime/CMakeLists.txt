@@ -17,6 +17,9 @@ if(NAPI_JAVASCRIPT_ENGINE STREQUAL "V8")
         "Source/V8ForegroundTaskRunner.cpp"
         "Source/V8Platform.h"
         "Source/V8Platform.cpp")
+    if(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        list(APPEND SOURCES "Source/V8NodePlatform.cpp" "Source/V8NodePlatform.h")
+    endif()
 endif()
 
 add_library(AppRuntime ${SOURCES})

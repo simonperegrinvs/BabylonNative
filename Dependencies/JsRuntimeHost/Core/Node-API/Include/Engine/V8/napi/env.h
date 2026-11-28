@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if INTPTR_MAX == INT64_MAX
+#if INTPTR_MAX == INT64_MAX && !defined(JSRH_V8_LIBNODE)
 #ifndef V8_COMPRESS_POINTERS
 #define V8_COMPRESS_POINTERS 1
 #endif

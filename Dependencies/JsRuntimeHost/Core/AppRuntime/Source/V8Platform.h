@@ -43,13 +43,15 @@ namespace Babylon
                 return GetForegroundTaskRunner(isolate);
             }
 #endif
+            bool IdleTasksEnabled(v8::Isolate*) override { return false; }
+#ifndef JSRH_V8_LIBNODE
             void CallOnWorkerThread(std::unique_ptr<v8::Task> task) override { m_inner->CallOnWorkerThread(std::move(task)); }
             void CallBlockingTaskOnWorkerThread(std::unique_ptr<v8::Task> task) override { m_inner->CallBlockingTaskOnWorkerThread(std::move(task)); }
             void CallLowPriorityTaskOnWorkerThread(std::unique_ptr<v8::Task> task) override { m_inner->CallLowPriorityTaskOnWorkerThread(std::move(task)); }
             void CallDelayedOnWorkerThread(std::unique_ptr<v8::Task> task, double delayInSeconds) override { m_inner->CallDelayedOnWorkerThread(std::move(task), delayInSeconds); }
-            bool IdleTasksEnabled(v8::Isolate*) override { return false; }
             std::unique_ptr<v8::JobHandle> PostJob(v8::TaskPriority priority, std::unique_ptr<v8::JobTask> jobTask) override { return m_inner->PostJob(priority, std::move(jobTask)); }
             std::unique_ptr<v8::JobHandle> CreateJob(v8::TaskPriority priority, std::unique_ptr<v8::JobTask> jobTask) override { return m_inner->CreateJob(priority, std::move(jobTask)); }
+#endif
 #if JSRH_V8_AT_LEAST(11, 9)
             std::unique_ptr<v8::ScopedBlockingCall> CreateBlockingScope(v8::BlockingType blockingType) override { return m_inner->CreateBlockingScope(blockingType); }
 #endif
@@ -67,6 +69,33 @@ namespace Babylon
             v8::HighAllocationThroughputObserver* GetHighAllocationThroughputObserver() override { return m_inner->GetHighAllocationThroughputObserver(); }
 
         private:
+#ifdef JSRH_V8_LIBNODE
+            std::unique_ptr<v8::JobHandle> CreateJobImpl(v8::TaskPriority priority, std::unique_ptr<v8::JobTask> jobTask, const v8::SourceLocation& location) override
+            {
+                return m_inner->CreateJob(priority, std::move(jobTask), location);
+            }
+
+            void PostTaskOnWorkerThreadImpl(v8::TaskPriority priority, std::unique_ptr<v8::Task> task, const v8::SourceLocation& location) override
+            {
+                switch (priority)
+                {
+                    case v8::TaskPriority::kUserBlocking:
+                        m_inner->CallBlockingTaskOnWorkerThread(std::move(task), location);
+                        break;
+                    case v8::TaskPriority::kBestEffort:
+                        m_inner->CallLowPriorityTaskOnWorkerThread(std::move(task), location);
+                        break;
+                    case v8::TaskPriority::kUserVisible:
+                        m_inner->CallOnWorkerThread(std::move(task), location);
+                        break;
+                }
+            }
+
+            void PostDelayedTaskOnWorkerThreadImpl(v8::TaskPriority, std::unique_ptr<v8::Task> task, double delay, const v8::SourceLocation& location) override
+            {
+                m_inner->CallDelayedOnWorkerThread(std::move(task), delay, location);
+            }
+#endif
             std::unique_ptr<v8::Platform> m_inner;
             std::mutex m_mutex;
             std::map<v8::Isolate*, std::shared_ptr<V8ForegroundTaskRunner>> m_taskRunners;

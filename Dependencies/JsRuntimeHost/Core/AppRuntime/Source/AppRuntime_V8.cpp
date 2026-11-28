@@ -2,7 +2,11 @@
 #include "V8Platform.h"
 #include <napi/env.h>
 
+#ifdef JSRH_V8_LIBNODE
+#include "V8NodePlatform.h"
+#else
 #include <libplatform/libplatform.h>
+#endif
 
 #ifdef ENABLE_V8_INSPECTOR
 #include <V8InspectorAgent.h>
@@ -23,7 +27,11 @@ namespace Babylon
             {
                 v8::V8::InitializeICUDefaultLocation(executablePath);
                 v8::V8::InitializeExternalStartupData(executablePath);
+#ifdef JSRH_V8_LIBNODE
+                m_platform = std::make_unique<Internal::V8Platform>(Internal::CreateNodeV8Platform(m_tracing));
+#else
                 m_platform = std::make_unique<Internal::V8Platform>(v8::platform::NewDefaultPlatform());
+#endif
                 v8::V8::InitializePlatform(m_platform.get());
                 v8::V8::Initialize();
             }
@@ -58,6 +66,9 @@ namespace Babylon
             }
 
         private:
+#ifdef JSRH_V8_LIBNODE
+            v8::TracingController m_tracing;
+#endif
             std::unique_ptr<Internal::V8Platform> m_platform;
 
             static std::unique_ptr<Module> s_module;

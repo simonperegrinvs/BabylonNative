@@ -162,6 +162,20 @@ if(NAPI_BUILD_ABI)
                 PRIVATE v8::v8_libbase
                 PRIVATE v8::v8_libplatform
                 PRIVATE v8::third_party_zlib)
+        elseif(APPLE AND CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+            set(JSRH_V8_NODE_ROOT "" CACHE PATH "Node.js installation (with its shared library and headers) that provides V8 on macOS")
+            file(GLOB JSRH_V8_NODE_LIBRARY "${JSRH_V8_NODE_ROOT}/lib/libnode.*.dylib")
+            list(LENGTH JSRH_V8_NODE_LIBRARY JSRH_V8_NODE_LIBRARY_COUNT)
+            set(JSRH_V8_NODE_INCLUDE "${JSRH_V8_NODE_ROOT}/include/node")
+            if(NOT JSRH_V8_NODE_LIBRARY_COUNT EQUAL 1 OR NOT EXISTS "${JSRH_V8_NODE_INCLUDE}/v8.h")
+                message(FATAL_ERROR "Set JSRH_V8_NODE_ROOT to a Node.js installation built as a shared library (lib/libnode.<abi>.dylib) with matching headers")
+            endif()
+            add_library(jsrh_v8_libnode SHARED IMPORTED)
+            set_target_properties(jsrh_v8_libnode PROPERTIES
+                IMPORTED_LOCATION "${JSRH_V8_NODE_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${JSRH_V8_NODE_INCLUDE}"
+                INTERFACE_COMPILE_DEFINITIONS JSRH_V8_LIBNODE=1)
+            set(LINK_LIBRARIES ${LINK_LIBRARIES} PUBLIC jsrh_v8_libnode)
         else()
             message(FATAL_ERROR "Unsupported JavaScript engine: ${NAPI_JAVASCRIPT_ENGINE}")
         endif()
