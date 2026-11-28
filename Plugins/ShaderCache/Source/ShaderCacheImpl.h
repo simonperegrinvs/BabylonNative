@@ -4,6 +4,7 @@
 
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string_view>
 #include <map>
 
@@ -39,6 +40,7 @@ namespace Babylon::Plugins::ShaderCache
         static void SaveEntries(std::ostream& stream, const ShaderMap& entries);
         static uint32_t LoadEntries(std::istream& stream, ShaderMap& entries);
 
+        std::mutex m_mutex;
         ShaderMap m_cache;
         ShaderMap m_computeCache;
     };

@@ -72,17 +72,25 @@ namespace Babylon::Plugins::ShaderCache
 
     void ShaderCacheImpl::Clear()
     {
+        std::lock_guard<std::mutex> lock{m_mutex};
         m_cache.clear();
         m_computeCache.clear();
     }
 
     uint32_t ShaderCacheImpl::Save(std::ostream& stream)
     {
+        ShaderMap cache;
+        ShaderMap computeCache;
+        {
+            std::lock_guard<std::mutex> lock{m_mutex};
+            cache = m_cache;
+            computeCache = m_computeCache;
+        }
         uint32_t cacheVersion{CACHE_VERSION};
         stream.write(reinterpret_cast<const char*>(&cacheVersion), sizeof(uint32_t));
-        SaveEntries(stream, m_cache);
-        SaveEntries(stream, m_computeCache);
-        return static_cast<uint32_t>(m_cache.size() + m_computeCache.size());
+        SaveEntries(stream, cache);
+        SaveEntries(stream, computeCache);
+        return static_cast<uint32_t>(cache.size() + computeCache.size());
     }
 
     uint32_t ShaderCacheImpl::Load(std::istream& stream)
@@ -94,8 +102,15 @@ namespace Babylon::Plugins::ShaderCache
             return 0;
         }
 
-        const uint32_t programCount = LoadEntries(stream, m_cache);
-        const uint32_t computeCount = LoadEntries(stream, m_computeCache);
+        ShaderMap cache;
+        ShaderMap computeCache;
+        const uint32_t programCount = LoadEntries(stream, cache);
+        const uint32_t computeCount = LoadEntries(stream, computeCache);
+        {
+            std::lock_guard<std::mutex> lock{m_mutex};
+            m_cache.merge(cache);
+            m_computeCache.merge(computeCache);
+        }
         return programCount + computeCount;
     }
 
@@ -206,23 +221,33 @@ namespace Babylon::Plugins::ShaderCache
 
     std::shared_ptr<Graphics::BgfxShaderInfo> ShaderCacheImpl::AddShader(std::string_view vertexSource, std::string_view fragmentSource, Graphics::BgfxShaderInfo shaderInfo, const std::map<std::string, uint32_t>& instancedAttributes)
     {
-        return m_cache.try_emplace(Hash(vertexSource, fragmentSource, instancedAttributes), std::make_shared<Graphics::BgfxShaderInfo>(std::move(shaderInfo))).first->second;
+        const auto hash = Hash(vertexSource, fragmentSource, instancedAttributes);
+        auto info = std::make_shared<Graphics::BgfxShaderInfo>(std::move(shaderInfo));
+        std::lock_guard<std::mutex> lock{m_mutex};
+        return m_cache.try_emplace(hash, std::move(info)).first->second;
     }
 
     std::shared_ptr<Graphics::BgfxShaderInfo> ShaderCacheImpl::GetShader(std::string_view vertexSource, std::string_view fragmentSource, const std::map<std::string, uint32_t>& instancedAttributes)
     {
-        const auto iter = m_cache.find(Hash(vertexSource, fragmentSource, instancedAttributes));
+        const auto hash = Hash(vertexSource, fragmentSource, instancedAttributes);
+        std::lock_guard<std::mutex> lock{m_mutex};
+        const auto iter = m_cache.find(hash);
         return (iter == m_cache.end() ? nullptr : iter->second);
     }
 
     std::shared_ptr<Graphics::BgfxShaderInfo> ShaderCacheImpl::AddTransformFeedbackShader(std::string_view vertexSource, const std::vector<std::string>& varyings, Graphics::BgfxShaderInfo shaderInfo)
     {
-        return m_computeCache.try_emplace(Hash(vertexSource, varyings), std::make_shared<Graphics::BgfxShaderInfo>(std::move(shaderInfo))).first->second;
+        const auto hash = Hash(vertexSource, varyings);
+        auto info = std::make_shared<Graphics::BgfxShaderInfo>(std::move(shaderInfo));
+        std::lock_guard<std::mutex> lock{m_mutex};
+        return m_computeCache.try_emplace(hash, std::move(info)).first->second;
     }
 
     std::shared_ptr<Graphics::BgfxShaderInfo> ShaderCacheImpl::GetTransformFeedbackShader(std::string_view vertexSource, const std::vector<std::string>& varyings)
     {
-        const auto iter = m_computeCache.find(Hash(vertexSource, varyings));
+        const auto hash = Hash(vertexSource, varyings);
+        std::lock_guard<std::mutex> lock{m_mutex};
+        const auto iter = m_computeCache.find(hash);
         return (iter == m_computeCache.end() ? nullptr : iter->second);
     }
 
