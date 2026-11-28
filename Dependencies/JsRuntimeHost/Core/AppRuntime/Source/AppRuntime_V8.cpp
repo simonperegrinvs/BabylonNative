@@ -12,6 +12,7 @@
 #include <V8InspectorAgent.h>
 #endif
 
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +33,11 @@ namespace Babylon
 #else
                 m_platform = std::make_unique<Internal::V8Platform>(v8::platform::NewDefaultPlatform());
 #endif
+                // Extra engine flags for measurements, for example "--no-sparkplug" or "--jitless".
+                if (const auto* flags = std::getenv("JSRH_V8_FLAGS"); flags && *flags)
+                {
+                    v8::V8::SetFlagsFromString(flags);
+                }
                 v8::V8::InitializePlatform(m_platform.get());
                 v8::V8::Initialize();
             }
