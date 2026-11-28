@@ -5,6 +5,7 @@
 #include <Babylon/Graphics/FrameBuffer.h>
 #include <UrlLib/UrlLib.h>
 #include <Babylon/JsRuntimeScheduler.h>
+#include "ImageCache.h"
 #include <bx/allocator.h>
 #ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
 #include <bimg/bimg.h>
@@ -31,6 +32,7 @@ namespace Babylon::Polyfills::Internal
         // Contexts cache a NanoVG image by this pointer. This changes whenever SetBuffer
         // replaces the decoded pixels, including a same-size URL or data reload.
         uint32_t GetContentGeneration() const { return m_contentGeneration; }
+        const CanvasImageLifetimeToken& GetLifetime() const { return m_lifetime; }
 
     private:
         Napi::Value GetWidth(const Napi::CallbackInfo&);
@@ -48,6 +50,7 @@ namespace Babylon::Polyfills::Internal
         uint32_t m_width{1};
         uint32_t m_height{1};
         uint32_t m_contentGeneration{0};
+        CanvasImageLifetimeToken m_lifetime{std::make_shared<const CanvasImageLifetime>()};
 
         std::string m_src{};
 

@@ -62,6 +62,7 @@ namespace Babylon::Polyfills::Internal
 
     void NativeCanvasImage::Dispose()
     {
+        m_lifetime.reset();
         ReleaseImage();
         m_cancellationSource->cancel();
     }

@@ -229,10 +229,7 @@ namespace Babylon::Polyfills::Internal
         if (m_nvg)
         {
             ReleaseImagesAfterFlush();
-            for (auto& image : m_nvgImageIndices)
-            {
-                nvgDeleteImage(*m_nvg, image.second.index);
-            }
+            m_images.Clear([this](int index) { nvgDeleteImage(*m_nvg, index); });
             nvgDelete(*m_nvg);
             m_nvg = nullptr;
         }
@@ -931,6 +928,7 @@ namespace Babylon::Polyfills::Internal
         };
         nvgSetFrameBufferPool(*m_nvg, { acquire, release, samplerFlags });
         nvgEndFrame(*m_nvg);
+        m_images.Prune([this](int index) { RetainImageUntilFlush(index); });
         ReleaseImagesAfterFlush();
         ReleaseClipMasksAfterFlush();
         frameBuffer.Unbind();
@@ -1429,26 +1427,9 @@ namespace Babylon::Polyfills::Internal
             return;
         }
 
-        int imageIndex{CanvasConstants::INVALID_NANOVG_IMAGE};
-        const uint32_t generation = canvasImage->GetContentGeneration();
-        const auto nvgImageIter = m_nvgImageIndices.find(canvasImage);
-        // SetBuffer keeps this NativeCanvasImage* and only replaces its pixels. A same-size
-        // reload would otherwise keep drawing the texture created from the old buffer.
-        // Hold the old handle until this frame flushes so an earlier draw can still sample it.
-        if (nvgImageIter == m_nvgImageIndices.end() || nvgImageIter->second.generation != generation)
-        {
-            if (nvgImageIter != m_nvgImageIndices.end())
-            {
-                RetainImageUntilFlush(nvgImageIter->second.index);
-                m_nvgImageIndices.erase(nvgImageIter);
-            }
-            imageIndex = canvasImage->CreateNVGImageForContext(*m_nvg);
-            m_nvgImageIndices.try_emplace(canvasImage, CachedNVGImage{imageIndex, generation});
-        }
-        else
-        {
-            imageIndex = nvgImageIter->second.index;
-        }
+        const int imageIndex = m_images.Resolve(canvasImage, canvasImage->GetLifetime(), canvasImage->GetContentGeneration(),
+            [this, canvasImage] { return canvasImage->CreateNVGImageForContext(*m_nvg); },
+            [this](int index) { RetainImageUntilFlush(index); });
         assert(imageIndex != CanvasConstants::INVALID_NANOVG_IMAGE);
 
         DrawImageCommon(imageIndex, *rectangles);

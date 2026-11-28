@@ -6,6 +6,7 @@
 #include "Path2D.h"
 #include "Font.h"
 #include "CanvasConstants.h"
+#include "ImageCache.h"
 #include "nanovg/nanovg_filterstack.h"
 #include <variant>
 #include <vector>
@@ -183,12 +184,7 @@ namespace Babylon::Polyfills::Internal
         std::shared_ptr<arcana::cancellation_source> m_cancellationSource{};
         JsRuntimeScheduler m_runtimeScheduler;
 
-        struct CachedNVGImage
-        {
-            int index{CanvasConstants::INVALID_NANOVG_IMAGE};
-            uint32_t generation{0};
-        };
-        std::unordered_map<const NativeCanvasImage*, CachedNVGImage> m_nvgImageIndices;
+        CanvasImageCache m_images;
         // Transient ImageData/canvas snapshots stay alive until nvgEndFrame has
         // consumed every queued draw that references them.
         std::vector<int> m_imagesPendingFlush;
