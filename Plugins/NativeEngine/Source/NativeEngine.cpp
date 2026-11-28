@@ -1374,11 +1374,11 @@ namespace Babylon
         }
         catch (std::exception& ex)
         {
-            JsConsoleLogger::LogError(info.Env(), ex.what());
+            throw Napi::Error::New(info.Env(), ex.what());
         }
         catch (...)
         {
-            JsConsoleLogger::LogError(info.Env(), "Failed to record index buffer");
+            throw Napi::Error::New(info.Env(), "Failed to record index buffer");
         }
     }
 
@@ -1461,11 +1461,11 @@ namespace Babylon
         }
         catch (std::exception& ex)
         {
-            JsConsoleLogger::LogError(info.Env(), ex.what());
+            throw Napi::Error::New(info.Env(), ex.what());
         }
         catch (...)
         {
-            JsConsoleLogger::LogError(info.Env(), "Failed to record vertex buffer");
+            throw Napi::Error::New(info.Env(), "Failed to record vertex buffer");
         }
     }
 
