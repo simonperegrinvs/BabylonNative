@@ -26,6 +26,7 @@ namespace Babylon::Polyfills::Internal
         virtual ~NativeCanvasImage();
 
         int CreateNVGImageForContext(NVGcontext* nvgContext) const;
+        void RequireLoaded() const;
 
         uint32_t GetWidth() const { return m_width; }
         uint32_t GetHeight() const { return m_height; }
@@ -47,8 +48,8 @@ namespace Babylon::Polyfills::Internal
         void ReleaseImage();
         void Dispose();
 
-        uint32_t m_width{1};
-        uint32_t m_height{1};
+        uint32_t m_width{0};
+        uint32_t m_height{0};
         uint32_t m_contentGeneration{0};
         CanvasImageLifetimeToken m_lifetime{std::make_shared<const CanvasImageLifetime>()};
 

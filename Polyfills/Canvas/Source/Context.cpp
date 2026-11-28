@@ -1421,6 +1421,7 @@ namespace Babylon::Polyfills::Internal
 #endif
         }
 
+        canvasImage->RequireLoaded();
         const auto rectangles = ParseDrawImageRectangles(arguments, canvasImage->GetWidth(), canvasImage->GetHeight());
         if (!rectangles)
         {

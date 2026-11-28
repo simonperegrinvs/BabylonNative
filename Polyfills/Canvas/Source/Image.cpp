@@ -69,6 +69,8 @@ namespace Babylon::Polyfills::Internal
 
     void NativeCanvasImage::ReleaseImage()
     {
+        m_width = 0;
+        m_height = 0;
 #ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
         if (m_imageContainer)
         {
@@ -164,6 +166,7 @@ namespace Babylon::Polyfills::Internal
         m_src = text;
         m_cancellationSource->cancel();
         m_cancellationSource = std::make_shared<arcana::cancellation_source>();
+        ReleaseImage();
 
         static const std::string base64{"base64,"};
         const auto pos = text.find(base64);
@@ -219,8 +222,21 @@ namespace Babylon::Polyfills::Internal
 #endif
     }
 
+    void NativeCanvasImage::RequireLoaded() const
+    {
+#ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
+        if (!m_imageContainer || !m_imageContainer->m_data || m_width == 0 || m_height == 0)
+        {
+            throw Napi::Error::New(Env(), "drawImage: source image has not finished loading.");
+        }
+#else
+        throw Napi::Error::New(Env(), "Image loading is disabled in this build (BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES=OFF).");
+#endif
+    }
+
     int NativeCanvasImage::CreateNVGImageForContext(NVGcontext* nvgContext) const
     {
+        RequireLoaded();
 #ifdef BABYLON_NATIVE_PLUGIN_NATIVEENGINE_LOAD_IMAGES
         return nvgCreateImageRGBA(nvgContext, m_width, m_height, 0, static_cast<const unsigned char*>(m_imageContainer->m_data));
 #else
