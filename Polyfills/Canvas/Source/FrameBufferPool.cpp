@@ -56,7 +56,7 @@ namespace Babylon::Polyfills
             // Browser blur behavior includes transparent edges from border sampling.
             std::array<bgfx::TextureHandle, FRAME_BUFFER_TEXTURE_COUNT> textures{
                 bgfx::createTexture2D(m_width, m_height, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_BORDER | BGFX_SAMPLER_V_BORDER | BGFX_SAMPLER_BORDER_COLOR(0), mem),
-                bgfx::createTexture2D(m_width, m_height, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_BORDER | BGFX_SAMPLER_V_BORDER | BGFX_SAMPLER_BORDER_COLOR(0))};
+                bgfx::createTexture2D(m_width, m_height, false, 1, CanvasDepthStencilFormat(), BGFX_TEXTURE_RT | BGFX_SAMPLER_U_BORDER | BGFX_SAMPLER_V_BORDER | BGFX_SAMPLER_BORDER_COLOR(0))};
 
             // Only request mip generation for formats that support it; depth never does.
             const bgfx::Caps* caps = bgfx::getCaps();

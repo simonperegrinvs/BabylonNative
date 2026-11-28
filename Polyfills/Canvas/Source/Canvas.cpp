@@ -216,7 +216,7 @@ namespace Babylon::Polyfills::Internal
 
             std::array<bgfx::TextureHandle, FRAME_BUFFER_TEXTURE_COUNT> textures{
                 bgfx::createTexture2D(m_width, m_height, false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT, mem),
-                bgfx::createTexture2D(m_width, m_height, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT)};
+                bgfx::createTexture2D(m_width, m_height, false, 1, CanvasDepthStencilFormat(), BGFX_TEXTURE_RT)};
 
             // Only request mip generation for formats that support it; depth never does.
             const bgfx::Caps* caps = bgfx::getCaps();

@@ -5,6 +5,12 @@
 
 namespace Babylon::Polyfills
 {
+    inline bgfx::TextureFormat::Enum CanvasDepthStencilFormat()
+    {
+        return bgfx::isTextureValid(0, false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT)
+            ? bgfx::TextureFormat::D24S8 : bgfx::TextureFormat::D32FS8;
+    }
+
     class FrameBufferPool final
     {
     public:

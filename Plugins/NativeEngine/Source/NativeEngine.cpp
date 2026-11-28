@@ -3466,6 +3466,11 @@ void main() {
                     }
                 }
 #endif
+                if (generateStencilBuffer && !bgfx::isTextureValid(0, false, depthStencilNumLayers, depthStencilFormat, flags))
+                {
+                    // Vulkan only guarantees that one combined depth/stencil format is supported.
+                    depthStencilFormat = bgfx::TextureFormat::D32FS8;
+                }
                 return bgfx::isTextureValid(0, false, depthStencilNumLayers, depthStencilFormat, flags);
             };
             bool depthStencilFormatValid = selectDepthStencilFormat();
@@ -3478,7 +3483,9 @@ void main() {
             }
             if (!depthStencilFormatValid)
             {
-                throw Napi::Error::New(env, "No supported depth/stencil texture format for frame buffer");
+                char diagnostic[256];
+                snprintf(diagnostic, sizeof(diagnostic), "No supported depth/stencil format (stencil=%d samples=%u layers=%u flags=%llu D24S8=%u D32FS8=%u D32F=%u)", generateStencilBuffer, samples, depthStencilNumLayers, static_cast<unsigned long long>(flags), caps->formats[bgfx::TextureFormat::D24S8], caps->formats[bgfx::TextureFormat::D32FS8], caps->formats[bgfx::TextureFormat::D32F]);
+                throw Napi::Error::New(env, diagnostic);
             }
             depthStencilTextureHandle = bgfx::createTexture2D(width, height, false, depthStencilNumLayers, depthStencilFormat, flags);
             depthStencilTextureFormat = depthStencilFormat;
