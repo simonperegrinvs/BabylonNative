@@ -49,6 +49,15 @@ namespace
 
     bgfx::ShaderHandle CreateShader(const std::shared_ptr<Babylon::Graphics::BgfxShaderInfo>& shaderInfo, gsl::span<const uint8_t> bytes)
     {
+        const auto limit = bgfx::getCaps()->limits.maxTextureSamplers;
+        for (const auto& [name, stage] : shaderInfo->UniformStages)
+        {
+            if (stage >= limit)
+            {
+                throw std::runtime_error{"Shader sampler '" + name + "' uses slot " + std::to_string(stage)
+                    + "; device sampler limit is " + std::to_string(limit)};
+            }
+        }
         using ShaderInfoPtr = std::shared_ptr<Babylon::Graphics::BgfxShaderInfo>;
         static auto ShaderInfoReleaseFn = [](void*, void* userData) {
             delete reinterpret_cast<ShaderInfoPtr*>(userData);
