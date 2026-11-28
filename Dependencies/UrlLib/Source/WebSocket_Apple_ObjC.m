@@ -144,7 +144,8 @@
         webSocketTask = nil;
         sessionToInvalidate = session;
         session = nil;
-        errorCb = (code != 1000) ? errorCallback : nil;
+        errorCb = nil;
+        if (code != 1000) errorCb = errorCallback;
         closeCb = closeCallback;
     }
 
