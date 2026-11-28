@@ -185,12 +185,8 @@ namespace Babylon::Embedding
 
         RuntimeImpl& impl = m_impl->m_runtime;
 
-        // DPR source: before init, query the window directly (Device
-        // doesn't exist or is still bound to the previous attach). After
-        // init, the Device's stored DPR is authoritative.
-        const float dpr = !m_impl->m_initialized
-            ? Babylon::Graphics::GetDevicePixelRatio(m_impl->m_window)
-            : impl.m_device->GetDevicePixelRatio();
+        // A view can move between displays without changing its logical bounds.
+        const float dpr = Babylon::Graphics::GetDevicePixelRatio(m_impl->m_window);
         const auto [lw, lh] = ToLogicalSize(width, height, units, dpr);
         ValidateNonZeroSize(lw, lh, "View::Resize logical size");
 
@@ -198,6 +194,7 @@ namespace Babylon::Embedding
 
         if (m_impl->m_initialized)
         {
+            impl.m_device->UpdateWindow(m_impl->m_window);
             impl.m_device->UpdateSize(lw, lh);
         }
         else

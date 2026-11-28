@@ -17,6 +17,16 @@ namespace Babylon::Graphics
     {
     }
 
+#if defined(VULKAN)
+    void DeviceImpl::ResizeRenderSurface(WindowT window, uint32_t width, uint32_t height)
+    {
+        if (window != nullptr)
+        {
+            ((CAMetalLayer*)window).drawableSize = CGSizeMake(width, height);
+        }
+    }
+#endif
+
     float GetDevicePixelRatio(WindowT window)
     {
         float scale = static_cast<float>(((CAMetalLayer*)window).contentsScale);

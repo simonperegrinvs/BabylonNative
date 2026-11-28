@@ -10,6 +10,7 @@ namespace Babylon::Graphics
         return {static_cast<DeviceT>(bgfx::getInternalData()->context)};
     }
 
+#if !defined(__APPLE__)
     void DeviceImpl::ResizeRenderSurface(WindowT window, uint32_t width, uint32_t height)
     {
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -26,4 +27,5 @@ namespace Babylon::Graphics
         (void)height;
 #endif
     }
+#endif
 }

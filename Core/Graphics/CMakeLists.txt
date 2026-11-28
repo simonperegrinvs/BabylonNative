@@ -1,3 +1,8 @@
+set(BABYLON_NATIVE_RENDERER_IMPL_EXT cpp)
+if(GRAPHICS_API STREQUAL "Metal")
+    set(BABYLON_NATIVE_RENDERER_IMPL_EXT mm)
+endif()
+
 set(SOURCES
     "Include/Platform/${BABYLON_NATIVE_PLATFORM}/Babylon/Graphics/Platform.h"
     "Include/RendererType/${GRAPHICS_API}/Babylon/Graphics/RendererType.h"
@@ -16,7 +21,7 @@ set(SOURCES
     "Source/DeviceImpl.cpp"
     "Source/DeviceImpl.h"
     "Source/DeviceImpl_${BABYLON_NATIVE_PLATFORM}.${BABYLON_NATIVE_PLATFORM_IMPL_EXT}"
-    "Source/DeviceImpl_${GRAPHICS_API}.${BABYLON_NATIVE_PLATFORM_IMPL_EXT}"
+    "Source/DeviceImpl_${GRAPHICS_API}.${BABYLON_NATIVE_RENDERER_IMPL_EXT}"
     "Source/Texture.cpp")
 
 if(GRAPHICS_API STREQUAL "OpenGL")
