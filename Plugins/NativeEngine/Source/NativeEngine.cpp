@@ -393,7 +393,8 @@ namespace Babylon
             // m_depth == 0 rather than 1. Use isVolume rather than comparing m_depth.
             assert(!bimg::isVolume(*image));
             assert(image->m_numLayers == 1);
-            assert(image->m_numMips == 1);
+            // A block-compressed container (DDS, KTX) can carry its own mip chain; every other image is a single level.
+            assert(image->m_numMips == 1 || bimg::isCompressed(image->m_format));
             assert(!image->m_cubeMap);
 
             if (image->m_format == bimg::TextureFormat::R8 ||
@@ -441,6 +442,28 @@ namespace Babylon
         // would be silently dereferenced by LoadTextureFromImage / LoadCubeTextureFromImages.
         bimg::ImageContainer* PrepareImage(bx::AllocatorI& allocator, bimg::ImageContainer* image, bool invertY, bool srgb, bool generateMips)
         {
+            // A block-compressed image that stores its mip chain is uploaded as stored. Its blocks cannot be
+            // flipped, so invertY is ignored (WebGL ignores UNPACK_FLIP_Y_WEBGL for compressed uploads too: the
+            // author flips the rows before compressing). It is not converted and no mips are generated: the
+            // stored chain is the one the sampler sees, whatever generateMips asks.
+            if (bimg::isCompressed(image->m_format) && image->m_numMips > 1)
+            {
+                assert(!bimg::isVolume(*image));
+                assert(image->m_numLayers == 1);
+                assert(image->m_cubeMap == false);
+
+                const bimg::TextureFormat::Enum storedFormat{image->m_format};
+                const uint64_t flags{srgb ? BGFX_TEXTURE_SRGB : BGFX_TEXTURE_NONE};
+                if (!bgfx::isTextureValid(0, false, 1, Cast(storedFormat), flags))
+                {
+                    bimg::imageFree(image);
+                    throw std::runtime_error{std::string{"The device cannot sample "} + bimg::getName(storedFormat) +
+                        (srgb ? " textures as sRGB." : " textures.")};
+                }
+
+                return image;
+            }
+
             assert(
                 image->m_format == bimg::TextureFormat::R8 ||
                 image->m_format == bimg::TextureFormat::R16 ||
