@@ -47,7 +47,39 @@ namespace
         }
     }
 
-    bgfx::ShaderHandle CreateShader(const std::shared_ptr<Babylon::Graphics::BgfxShaderInfo>& shaderInfo, gsl::span<const uint8_t> bytes)
+    class ScopedShader
+    {
+    public:
+        explicit ScopedShader(bgfx::ShaderHandle handle) : Handle{handle} {}
+        ScopedShader(const ScopedShader&) = delete;
+        ScopedShader& operator=(const ScopedShader&) = delete;
+        ~ScopedShader() { bgfx::destroy(Handle); }
+        const bgfx::ShaderHandle Handle;
+    };
+
+    bgfx::ProgramHandle CreateProgram(const ScopedShader& vertex, const ScopedShader& fragment)
+    {
+        const auto handle = bgfx::createProgram(vertex.Handle, fragment.Handle, false);
+        if (!bgfx::isValid(handle))
+        {
+            throw std::runtime_error{"Failed to allocate graphics program: bgfx programs "
+                + std::to_string(bgfx::getStats()->numPrograms) + "/" + std::to_string(bgfx::getCaps()->limits.maxPrograms)};
+        }
+        return handle;
+    }
+
+    bgfx::ProgramHandle CreateProgram(const ScopedShader& compute)
+    {
+        const auto handle = bgfx::createProgram(compute.Handle, false);
+        if (!bgfx::isValid(handle))
+        {
+            throw std::runtime_error{"Failed to allocate compute program: bgfx programs "
+                + std::to_string(bgfx::getStats()->numPrograms) + "/" + std::to_string(bgfx::getCaps()->limits.maxPrograms)};
+        }
+        return handle;
+    }
+
+    ScopedShader CreateShader(const std::shared_ptr<Babylon::Graphics::BgfxShaderInfo>& shaderInfo, gsl::span<const uint8_t> bytes, const char* stage)
     {
         const auto limit = bgfx::getCaps()->limits.maxTextureSamplers;
         for (const auto& [name, stage] : shaderInfo->UniformStages)
@@ -62,9 +94,15 @@ namespace
         static auto ShaderInfoReleaseFn = [](void*, void* userData) {
             delete reinterpret_cast<ShaderInfoPtr*>(userData);
         };
-        return bgfx::createShader(bgfx::makeRef(
+        const auto handle = bgfx::createShader(bgfx::makeRef(
             bytes.data(), static_cast<uint32_t>(bytes.size()),
             ShaderInfoReleaseFn, new ShaderInfoPtr{shaderInfo}));
+        if (!bgfx::isValid(handle))
+        {
+            throw std::runtime_error{"Failed to allocate " + std::string{stage} + " shader: bgfx shaders "
+                + std::to_string(bgfx::getStats()->numShaders) + "/" + std::to_string(bgfx::getCaps()->limits.maxShaders)};
+        }
+        return ScopedShader{handle};
     }
 }
 
@@ -86,13 +124,13 @@ namespace Babylon
     {
         arcana::trace_region region{"Program::Initialize"};
 
-        auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes);
-        InitUniformInfos(vertexShader, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
+        auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes, "vertex");
+        InitUniformInfos(vertexShader.Handle, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
 
-        auto fragmentShader = CreateShader(shaderInfo, shaderInfo->FragmentBytes);
-        InitUniformInfos(fragmentShader, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
+        auto fragmentShader = CreateShader(shaderInfo, shaderInfo->FragmentBytes, "fragment");
+        InitUniformInfos(fragmentShader.Handle, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
 
-        m_handle = bgfx::createProgram(vertexShader, fragmentShader, true);
+        m_handle = CreateProgram(vertexShader, fragmentShader);
         m_vertexAttributeLocations = shaderInfo->VertexAttributeLocations;
 
         std::map<std::string, uint32_t> builtInSlots = shaderInfo->BuiltInInstanceDataSlots;
@@ -140,10 +178,10 @@ namespace Babylon
     {
         arcana::trace_region region{"Program::InitializeCompute"};
 
-        auto computeShader = CreateShader(shaderInfo, shaderInfo->ComputeBytes);
-        InitUniformInfos(computeShader, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
+        auto computeShader = CreateShader(shaderInfo, shaderInfo->ComputeBytes, "compute");
+        InitUniformInfos(computeShader.Handle, shaderInfo->UniformStages, shaderInfo->UniformNames, m_uniformInfos, m_uniformNameToIndex, m_samplerStateUniforms, m_samplerUniforms);
 
-        m_handle = bgfx::createProgram(computeShader, true);
+        m_handle = CreateProgram(computeShader);
     }
 
     void Program::InitializeTransformFeedback(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
@@ -180,9 +218,9 @@ namespace Babylon
 
         auto shaderInfo = shaderProvider.Get(m_vertexSource, m_fragmentSource, instancedAttributes);
 
-        auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes);
-        auto fragmentShader = CreateShader(shaderInfo, shaderInfo->FragmentBytes);
-        bgfx::ProgramHandle handle = bgfx::createProgram(vertexShader, fragmentShader, true);
+        auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes, "vertex");
+        auto fragmentShader = CreateShader(shaderInfo, shaderInfo->FragmentBytes, "fragment");
+        bgfx::ProgramHandle handle = CreateProgram(vertexShader, fragmentShader);
 
         m_instancedVariants.emplace(instancedAttributes, handle);
         return handle;
