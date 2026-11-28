@@ -108,7 +108,7 @@ namespace Babylon::Graphics
         //
 
         init.reset = BGFX_RESET_VSYNC | BGFX_RESET_MAXANISOTROPY | BGFX_RESET_FLIP_AFTER_RENDER;
-        init.swapChain.maxFrameLatency = 1;
+        init.swapChain.maxFrameLatency = config.MaxFrameLatency;
 
         UpdateSize(config.Width, config.Height);
         UpdateMSAA(config.MSAASamples);

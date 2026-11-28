@@ -125,6 +125,7 @@ namespace Babylon::Embedding
             config.Width = lw;
             config.Height = lh;
             config.MSAASamples = m_runtime.m_options.msaaSamples;
+            config.MaxFrameLatency = m_runtime.m_options.maxFrameLatency;
 
             m_runtime.m_device.emplace(config);
         }

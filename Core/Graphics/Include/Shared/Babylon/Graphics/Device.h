@@ -51,6 +51,9 @@ namespace Babylon::Graphics
         // MSAA sample values can be 2, 4, 8 or 16. Other values will disable MSAA.
         uint8_t MSAASamples{};
 
+        // Maximum frames queued to the GPU. Zero selects the bgfx default.
+        uint8_t MaxFrameLatency{1};
+
         // When enabled, back buffer will be premultiplied with alpha value.
         bool AlphaPremultiplied{};
 

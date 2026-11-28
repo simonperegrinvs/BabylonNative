@@ -15,6 +15,9 @@ namespace Babylon::Embedding
         // Anything else disables MSAA.
         uint8_t msaaSamples{4};
 
+        // Maximum frames queued to the GPU. Zero selects the bgfx default.
+        uint8_t maxFrameLatency{1};
+
         // Enable the JavaScript debugger. Only implemented for V8 and Chakra.
         bool enableDebugger{false};
 
