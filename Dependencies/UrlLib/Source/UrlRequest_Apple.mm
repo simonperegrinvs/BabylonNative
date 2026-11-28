@@ -3,6 +3,7 @@
 #endif
 
 #include "UrlRequest_Base.h"
+#include "AppResourcePath_Apple.h"
 
 #import <Foundation/Foundation.h>
 
@@ -89,7 +90,7 @@ namespace UrlLib
             NSString* scheme{m_url.scheme};
             if ([scheme isEqual:@"app"])
             {
-                NSString* path = [[NSBundle mainBundle] pathForResource:[m_url.path substringFromIndex:1] ofType:nil];
+                NSString* path = Detail::AppResourcePath([NSBundle mainBundle], [m_url.path substringFromIndex:1]);
                 if (path == nil)
                 {
                     // No bundled resource at this path. Don't throw -- let SendAsync's existing
