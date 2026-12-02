@@ -1229,6 +1229,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETSCISSOR", Napi::FunctionPointer::Create(env, &NativeEngine::SetScissor)),
                 StaticValue("COMMAND_COPYTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTexture)),
                 StaticValue("COMMAND_DRAWLIST", Napi::FunctionPointer::Create(env, &NativeEngine::ExecuteDrawList)),
+                StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
                 // bgfx resolves multisampled render targets into mipmapped storage before generating mips.
@@ -2292,6 +2293,78 @@ void main() {
             srcRegion.mip = mip;
             encoder->blit(blitView, dstRegion, srcRegion);
         }
+    }
+
+    // Copies one rectangle of one layer (or cube face) of one mip level. Stream layout: source
+    // Texture*, destination Texture*, then the source's x, y, layer and mip, the destination's x, y,
+    // layer and mip, and the width and height. The rectangles are in texels of the mip as it is
+    // stored: where CAPS_ORIGIN_BOTTOM_LEFT is false, the first row of a 2D render target is its top
+    // one and the first row of a cube target's face its bottom one. The copy runs where a whole
+    // COMMAND_COPYTEXTURE of the same textures would. The two textures must be different.
+    void NativeEngine::CopyTextureRegion(NativeDataStream::Reader& data)
+    {
+        bgfx::Encoder* encoder = GetEncoder();
+        const auto textureSource = data.ReadPointer<Graphics::Texture>();
+        const auto textureDestination = data.ReadPointer<Graphics::Texture>();
+        struct Place
+        {
+            uint32_t X{}, Y{}, Layer{}, Mip{};
+        };
+        const auto readPlace = [&data]() {
+            Place place{};
+            place.X = data.ReadUint32();
+            place.Y = data.ReadUint32();
+            place.Layer = data.ReadUint32();
+            place.Mip = data.ReadUint32();
+            return place;
+        };
+        const Place source = readPlace();
+        const Place destination = readPlace();
+        const uint32_t width = data.ReadUint32();
+        const uint32_t height = data.ReadUint32();
+
+        if (textureSource == textureDestination)
+        {
+            throw std::runtime_error{"A texture region cannot be copied within one texture"};
+        }
+        const auto region = [width, height](const Graphics::Texture& texture, const Place& place, const char* role) {
+            bgfx::TextureInfo info{};
+            bgfx::calcTextureSize(info, texture.Width(), texture.Height(), std::max<uint16_t>(1, texture.Depth()),
+                texture.IsCube(), texture.HasMips(), texture.NumLayers(), texture.Format());
+            if (place.Mip >= info.numMips)
+            {
+                throw std::runtime_error{std::string{"The "} + role + " mip level of a texture region copy is out of range"};
+            }
+            const uint64_t mipWidth = std::max<uint32_t>(1, static_cast<uint32_t>(texture.Width()) >> place.Mip);
+            const uint64_t mipHeight = std::max<uint32_t>(1, static_cast<uint32_t>(texture.Height()) >> place.Mip);
+            if (width == 0 || height == 0 || uint64_t{place.X} + width > mipWidth || uint64_t{place.Y} + height > mipHeight)
+            {
+                throw std::runtime_error{std::string{"The "} + role + " rectangle of a texture region copy is out of range"};
+            }
+            const uint32_t layers = std::max<uint32_t>(1, texture.NumLayers());
+            const uint32_t slices = texture.IsCube() ? 6 * layers : std::max<uint32_t>(layers, texture.Depth());
+            if (place.Layer >= slices)
+            {
+                throw std::runtime_error{std::string{"The "} + role + " layer of a texture region copy is out of range"};
+            }
+            bgfx::TextureRegion result{};
+            result.init(texture.Handle(), static_cast<uint16_t>(place.X), static_cast<uint16_t>(place.Y),
+                static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+            result.mip = static_cast<uint8_t>(place.Mip);
+            result.z = static_cast<uint16_t>(place.Layer);
+            result.depth = 1;
+            return result;
+        };
+        const bgfx::TextureRegion srcRegion = region(*textureSource, source, "source");
+        const bgfx::TextureRegion dstRegion = region(*textureDestination, destination, "destination");
+
+        // The same view a whole copy takes (see CopyTexture).
+        bgfx::ViewId blitView = textureSource->BlitViewId();
+        if (blitView == UINT16_MAX || textureSource->BlitViewIdGeneration() != m_deviceContext.ViewIdGeneration())
+        {
+            blitView = m_deviceContext.PeekNextViewId();
+        }
+        encoder->blit(blitView, dstRegion, srcRegion);
     }
 
     void NativeEngine::LoadRawTexture(const Napi::CallbackInfo& info)
