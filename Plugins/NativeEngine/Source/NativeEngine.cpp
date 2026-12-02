@@ -4109,7 +4109,10 @@ void main() {
             m_deviceContext.AcquireFrameCompletionScope())](auto) {});
 
         // A run of draws stays inside one call: other users of the frame's encoder run between calls.
-        const auto endDrawRun = gsl::finally([this] { EndDrawRun(); });
+        const auto endDrawRun = gsl::finally([this, start = std::chrono::steady_clock::now()] {
+            EndDrawRun();
+            m_statistics.CommandDecode += std::chrono::steady_clock::now() - start;
+        });
 
         try
         {
@@ -4131,6 +4134,13 @@ void main() {
         const double gpuTimeNs = (stats->gpuTimeEnd - stats->gpuTimeBegin) * toGpuNs;
         Napi::Object jsStatsObject = info[0].As<Napi::Object>();
         jsStatsObject.Set("gpuTimeNs", gpuTimeNs);
+        // Sums since the engine was created (see Statistics).
+        jsStatsObject.Set("commandDecodeNs", static_cast<double>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(m_statistics.CommandDecode).count()));
+        jsStatsObject.Set("draws", static_cast<double>(m_statistics.Draws));
+        jsStatsObject.Set("runDraws", static_cast<double>(m_statistics.RunDraws));
+        jsStatsObject.Set("uniformWrites", static_cast<double>(m_statistics.UniformWrites));
+        jsStatsObject.Set("textureBinds", static_cast<double>(m_statistics.TextureBinds));
     }
 
     void NativeEngine::BeginFrame(const Napi::CallbackInfo&)
@@ -4326,6 +4336,9 @@ void main() {
             EndDrawRun();
         }
         const bool sameTextures = continuesRun && m_drawRun.TexturesVersion == m_boundTexturesVersion;
+        ++m_statistics.Draws;
+        m_statistics.RunDraws += continuesRun ? 1 : 0;
+        m_statistics.TextureBinds += sameTextures ? 0 : 1;
 
         if (continuesRun)
         {
@@ -4333,6 +4346,7 @@ void main() {
             {
                 encoder->setUniform({handle}, value->Data.data(), value->ElementLength);
             }
+            m_statistics.UniformWrites += m_currentProgram->ChangedUniforms().size();
         }
         else
         {
@@ -4341,6 +4355,7 @@ void main() {
                 const UniformValue& value = it.second;
                 encoder->setUniform({it.first}, value.Data.data(), value.ElementLength);
             }
+            m_statistics.UniformWrites += m_currentProgram->Uniforms().size();
         }
         m_currentProgram->ClearChangedUniforms();
         if (!sameTextures)
@@ -4352,6 +4367,7 @@ void main() {
                     texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
                 encoder->setUniform(uniform, values);
             }
+            m_statistics.UniformWrites += m_currentProgram->SamplerStateUniforms().size();
         }
 
         // Resolve the injected render target transform (see RENDER_TARGET_TRANSFORM_UNIFORM_NAME).
@@ -4367,6 +4383,7 @@ void main() {
                 glRowOrder ? -1.0f : 1.0f,
                 0.0f};
             encoder->setUniform(renderTargetTransform->Handle, transform, 1);
+            ++m_statistics.UniformWrites;
         }
 
         // Generic divisor-driven attributes are per-vertex inputs in the base shader. Recompile a

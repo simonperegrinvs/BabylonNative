@@ -25,6 +25,7 @@
 
 #include <arcana/threading/cancellation.h>
 #include <condition_variable>
+#include <chrono>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -315,6 +316,21 @@ namespace Babylon
         // Ends the run and takes its texture bindings out of the encoder. Called before anything that
         // is not a draw of the run uses the encoder, and when submitCommands returns.
         void EndDrawRun();
+
+        // What the engine has done since it was created; populateFrameStats reports the sums, and a
+        // caller takes the difference of two readings.
+        struct Statistics
+        {
+            // Draws submitted, and those of them that went on with a run (see DrawRun).
+            uint64_t Draws{};
+            uint64_t RunDraws{};
+            // Uniforms sent with draws, and draws that set their texture bindings.
+            uint64_t UniformWrites{};
+            uint64_t TextureBinds{};
+            // Time spent decoding and executing command streams in submitCommands.
+            std::chrono::steady_clock::duration CommandDecode{};
+        };
+        Statistics m_statistics{};
 
         // TODO: This should be changed to a non-owning ref once multi-update is available.
         NativeDataStream* m_commandStream{};
