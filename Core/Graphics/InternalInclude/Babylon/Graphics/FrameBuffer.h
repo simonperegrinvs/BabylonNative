@@ -54,6 +54,13 @@ namespace Babylon::Graphics
         bool HasDepth() const { return m_hasDepth; }
         bool HasStencil() const { return m_hasStencil; }
 
+        // WebGL2's invalidateFramebuffer: the attachments named need not keep what was drawn into
+        // them. The view that drew last does not store them, and a later draw takes a new view and
+        // finds them undefined. Bits 0 to 7 name the color attachments.
+        static constexpr uint16_t INVALIDATE_DEPTH{1 << 8};
+        static constexpr uint16_t INVALIDATE_STENCIL{1 << 9};
+        void Invalidate(uint16_t attachments);
+
         // Rendered upside down so rows are stored in GL order on a top-left-origin backend.
         // Viewport and scissor rects are mirrored to match (see RENDER_TARGET_TRANSFORM_UNIFORM_NAME).
         void SetGLRowOrder(bool glRowOrder) { m_glRowOrder = glRowOrder; }
@@ -78,6 +85,19 @@ namespace Babylon::Graphics
         const uint8_t m_depthOneVolumeAttachmentMask{};
 
         std::optional<bgfx::ViewId> m_viewId{};
+
+        // What m_viewId's clear was set to, so Invalidate can set it again with discard flags.
+        struct ViewClear
+        {
+            uint16_t Flags{};
+            bool UsePalette{};
+            uint32_t Color{};
+            float Depth{1.0f};
+            uint8_t Stencil{};
+            uint8_t PaletteIndices[8]{};
+        };
+        ViewClear m_viewClear{};
+        void SetViewClear(uint16_t flags) const;
 
         // Generation that m_viewId was acquired in. A mid-frame view flush resets the device's
         // view counter, which makes a retained id sort after freshly acquired ones; comparing

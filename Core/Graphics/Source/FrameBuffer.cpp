@@ -170,20 +170,12 @@ namespace Babylon::Graphics
 
         bgfx::setViewMode(m_viewId.value(), bgfx::ViewMode::Sequential);
         // Float palette entries preserve HDR clears and per-attachment masks.
-        if (usePalette)
+        m_viewClear = {flags, usePalette, packedColor.value_or(0), depth, stencil, {}};
+        for (uint8_t attachment = 0; attachment < MaxColorAttachments; ++attachment)
         {
-            uint8_t indices[MaxColorAttachments];
-            for (uint8_t attachment = 0; attachment < MaxColorAttachments; ++attachment)
-            {
-                indices[attachment] = !maskColorAttachments || (colorAttachmentMask & (1 << attachment)) != 0 ? paletteIndex : UINT8_MAX;
-            }
-            bgfx::setViewClear(m_viewId.value(), flags, depth, stencil,
-                indices[0], indices[1], indices[2], indices[3], indices[4], indices[5], indices[6], indices[7]);
+            m_viewClear.PaletteIndices[attachment] = !maskColorAttachments || (colorAttachmentMask & (1 << attachment)) != 0 ? paletteIndex : UINT8_MAX;
         }
-        else
-        {
-            bgfx::setViewClear(m_viewId.value(), flags, packedColor.value_or(0), depth, stencil);
-        }
+        SetViewClear(flags);
         bgfx::setViewFrameBuffer(m_viewId.value(), Handle());
 
         // If a scissor is not set, WebGL clears the entire screen, so set the view rect to cover the entire screen
@@ -226,6 +218,51 @@ namespace Babylon::Graphics
         constexpr uint8_t discardFlags{BGFX_DISCARD_ALL & ~(BGFX_DISCARD_BINDINGS | BGFX_DISCARD_STATE)};
         encoder.discard(discardFlags);
         encoder.submit(m_viewId.value(), BGFX_INVALID_HANDLE, 0, discardFlags);
+    }
+
+    void FrameBuffer::SetViewClear(uint16_t flags) const
+    {
+        // Float palette entries preserve HDR clears and per-attachment masks.
+        if (m_viewClear.UsePalette)
+        {
+            const uint8_t* indices = m_viewClear.PaletteIndices;
+            bgfx::setViewClear(m_viewId.value(), flags, m_viewClear.Depth, m_viewClear.Stencil,
+                indices[0], indices[1], indices[2], indices[3], indices[4], indices[5], indices[6], indices[7]);
+        }
+        else
+        {
+            bgfx::setViewClear(m_viewId.value(), flags, m_viewClear.Color, m_viewClear.Depth, m_viewClear.Stencil);
+        }
+    }
+
+    void FrameBuffer::Invalidate(uint16_t attachments)
+    {
+        // Nothing was drawn since the frame buffer was bound, or its view was already submitted.
+        if (!m_viewId.has_value() || m_viewIdGeneration != m_deviceContext.ViewIdGeneration())
+        {
+            return;
+        }
+
+        uint16_t discard{};
+        for (uint8_t attachment = 0; attachment < MaxColorAttachments; ++attachment)
+        {
+            if ((attachments & (1 << attachment)) != 0)
+            {
+                discard |= static_cast<uint16_t>(BGFX_CLEAR_DISCARD_COLOR_0 << attachment);
+            }
+        }
+        discard |= (attachments & INVALIDATE_DEPTH) != 0 ? BGFX_CLEAR_DISCARD_DEPTH : 0;
+        discard |= (attachments & INVALIDATE_STENCIL) != 0 ? BGFX_CLEAR_DISCARD_STENCIL : 0;
+        if (discard == 0)
+        {
+            return;
+        }
+
+        // A view's state is read when the frame is submitted, so the view that drew last takes the flags.
+        m_viewClear.Flags |= discard;
+        SetViewClear(m_viewClear.Flags);
+        // What is drawn next must not land in the view that discards.
+        m_viewId.reset();
     }
 
     void FrameBuffer::SetViewPort(float x, float y, float width, float height)
@@ -346,7 +383,8 @@ namespace Babylon::Graphics
         m_viewIdGeneration = m_deviceContext.ViewIdGeneration();
 
         bgfx::setViewMode(m_viewId.value(), bgfx::ViewMode::Sequential);
-        bgfx::setViewClear(m_viewId.value(), BGFX_CLEAR_NONE, 0, 1.0f, 0);
+        m_viewClear = {};
+        SetViewClear(BGFX_CLEAR_NONE);
         bgfx::setViewFrameBuffer(m_viewId.value(), Handle());
 
         m_bgfxViewPort = viewPort;

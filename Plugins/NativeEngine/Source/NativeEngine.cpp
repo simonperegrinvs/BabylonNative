@@ -1230,6 +1230,7 @@ namespace Babylon
                 StaticValue("COMMAND_COPYTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTexture)),
                 StaticValue("COMMAND_DRAWLIST", Napi::FunctionPointer::Create(env, &NativeEngine::ExecuteDrawList)),
                 StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
+                StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
                 // bgfx resolves multisampled render targets into mipmapped storage before generating mips.
@@ -3754,6 +3755,20 @@ void main() {
         m_boundFrameBuffer->Unbind();
         m_boundFrameBuffer = nullptr;
         m_boundFrameBufferNeedsRebinding.Set(false);
+    }
+
+    // WebGL2's invalidateFramebuffer, for the bound frame buffer. Stream layout: the attachments,
+    // bits 0 to 7 for the color attachments, bit 8 for depth and bit 9 for stencil (see
+    // FrameBuffer::Invalidate).
+    void NativeEngine::InvalidateFrameBuffer(NativeDataStream::Reader& data)
+    {
+        const uint32_t attachments = data.ReadUint32();
+        EndDrawRun();
+        // Without a bound frame buffer nothing was drawn into the default one since it was last bound.
+        if (m_boundFrameBuffer != nullptr)
+        {
+            m_boundFrameBuffer->Invalidate(static_cast<uint16_t>(attachments));
+        }
     }
 
     void NativeEngine::GenerateMipMaps(NativeDataStream::Reader& data)
