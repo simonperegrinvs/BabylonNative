@@ -147,6 +147,11 @@ namespace Babylon::Graphics
         return m_graphicsImpl.PeekNextViewId();
     }
 
+    void DeviceContext::SetViewName(bgfx::ViewId viewId, const std::string& name)
+    {
+        m_graphicsImpl.SetViewName(viewId, name);
+    }
+
     uint32_t DeviceContext::ViewIdGeneration() const
     {
         return m_graphicsImpl.ViewIdGeneration();

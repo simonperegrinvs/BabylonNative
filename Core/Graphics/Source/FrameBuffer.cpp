@@ -165,8 +165,7 @@ namespace Babylon::Graphics
         const auto paletteIndex = usePalette ? m_deviceContext.AcquireClearPaletteIndex(color) : uint8_t{};
 
         // BGFX requires us to create a new viewID, this will ensure that the view gets cleared.
-        m_viewId = m_deviceContext.AcquireNewViewId();
-        m_viewIdGeneration = m_deviceContext.ViewIdGeneration();
+        AcquireView();
 
         bgfx::setViewMode(m_viewId.value(), bgfx::ViewMode::Sequential);
         // Float palette entries preserve HDR clears and per-attachment masks.
@@ -218,6 +217,21 @@ namespace Babylon::Graphics
         constexpr uint8_t discardFlags{BGFX_DISCARD_ALL & ~(BGFX_DISCARD_BINDINGS | BGFX_DISCARD_STATE)};
         encoder.discard(discardFlags);
         encoder.submit(m_viewId.value(), BGFX_INVALID_HANDLE, 0, discardFlags);
+    }
+
+    void FrameBuffer::SetName(std::string name)
+    {
+        m_name = std::move(name);
+    }
+
+    void FrameBuffer::AcquireView()
+    {
+        m_viewId = m_deviceContext.AcquireNewViewId();
+        m_viewIdGeneration = m_deviceContext.ViewIdGeneration();
+        if (!m_name.empty())
+        {
+            m_deviceContext.SetViewName(m_viewId.value(), m_name);
+        }
     }
 
     void FrameBuffer::SetViewClear(uint16_t flags) const
@@ -296,6 +310,10 @@ namespace Babylon::Graphics
         // the next draw on this frame buffer to a later view (see SetBgfxViewPortAndScissor).
         const bgfx::ViewId viewId = m_deviceContext.AcquireNewViewId();
         bgfx::resetView(viewId);
+        if (!m_name.empty())
+        {
+            m_deviceContext.SetViewName(viewId, m_name);
+        }
         encoder.dispatch(viewId, programHandle, numX, numY, numZ);
     }
 
@@ -379,8 +397,7 @@ namespace Babylon::Graphics
             return;
         }
 
-        m_viewId = m_deviceContext.AcquireNewViewId();
-        m_viewIdGeneration = m_deviceContext.ViewIdGeneration();
+        AcquireView();
 
         bgfx::setViewMode(m_viewId.value(), bgfx::ViewMode::Sequential);
         m_viewClear = {};

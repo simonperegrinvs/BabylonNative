@@ -164,6 +164,7 @@ namespace Babylon
         void SetCommandDataStream(const Napi::CallbackInfo& info);
         void SubmitCommands(const Napi::CallbackInfo& info);
         void SetDrawStateTracking(const Napi::CallbackInfo& info);
+        void SetFrameBufferName(const Napi::CallbackInfo& info);
         Napi::Value CreateDrawList(const Napi::CallbackInfo& info);
         void UpdateDrawList(const Napi::CallbackInfo& info);
         void ExecuteDrawList(NativeDataStream::Reader& data);

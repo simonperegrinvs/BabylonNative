@@ -12,6 +12,7 @@
 
 #include <array>
 #include <mutex>
+#include <string>
 #include <unordered_map>
 
 namespace Babylon::Graphics
@@ -125,6 +126,10 @@ namespace Babylon::Graphics
 
         bgfx::ViewId AcquireNewViewId();
         bgfx::ViewId PeekNextViewId() const;
+        // Names a view for bgfx's per-view statistics and for graphics debuggers. bgfx keeps a
+        // view's name from frame to frame, so once a view was named every view acquired starts
+        // without a name.
+        void SetViewName(bgfx::ViewId viewId, const std::string& name);
 
         // Bumped whenever a mid-frame flush resets the view counter. Cache this alongside any
         // view id that is retained across draw calls and re-acquire when it changes.

@@ -2,6 +2,7 @@
 
 #include <bgfx/bgfx.h>
 #include <optional>
+#include <string>
 
 namespace Babylon::Graphics
 {
@@ -53,6 +54,10 @@ namespace Babylon::Graphics
 
         bool HasDepth() const { return m_hasDepth; }
         bool HasStencil() const { return m_hasStencil; }
+
+        // Names the views this frame buffer draws into from now on, for bgfx's per-view statistics
+        // and for graphics debuggers.
+        void SetName(std::string name);
 
         // WebGL2's invalidateFramebuffer: the attachments named need not keep what was drawn into
         // them. The view that drew last does not store them, and a later draw takes a new view and
@@ -109,6 +114,10 @@ namespace Babylon::Graphics
 
         Rect m_bgfxScissor{};
         Rect m_desiredScissor{};
+
+        std::string m_name{};
+        // Takes the next view for this frame buffer, with its name.
+        void AcquireView();
 
         bool m_disposed{};
         bool m_glRowOrder{};

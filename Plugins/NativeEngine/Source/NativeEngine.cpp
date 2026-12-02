@@ -1282,6 +1282,7 @@ namespace Babylon
 
                 InstanceMethod("createFrameBuffer", &NativeEngine::CreateFrameBuffer),
                 InstanceMethod("createMultiFrameBuffer", &NativeEngine::CreateMultiFrameBuffer),
+                InstanceMethod("setFrameBufferName", &NativeEngine::SetFrameBufferName),
 
                 InstanceMethod("getRenderWidth", &NativeEngine::GetRenderWidth),
                 InstanceMethod("getRenderHeight", &NativeEngine::GetRenderHeight),
@@ -3755,6 +3756,16 @@ void main() {
         m_boundFrameBuffer->Unbind();
         m_boundFrameBuffer = nullptr;
         m_boundFrameBufferNeedsRebinding.Set(false);
+    }
+
+    // setFrameBufferName(frameBuffer, name): names the views the frame buffer draws into from now on;
+    // null stands for the default frame buffer. bgfx's per-view statistics and graphics debuggers show it.
+    void NativeEngine::SetFrameBufferName(const Napi::CallbackInfo& info)
+    {
+        Graphics::FrameBuffer* frameBuffer = info[0].IsNull() || info[0].IsUndefined()
+            ? &m_defaultFrameBuffer
+            : info[0].As<Napi::Pointer<Graphics::FrameBuffer>>().Get();
+        frameBuffer->SetName(info[1].As<Napi::String>().Utf8Value());
     }
 
     // WebGL2's invalidateFramebuffer, for the bound frame buffer. Stream layout: the attachments,

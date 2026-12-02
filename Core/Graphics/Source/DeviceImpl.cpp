@@ -606,7 +606,18 @@ namespace Babylon::Graphics
             throw std::runtime_error{"Too many views"};
         }
 
+        if (m_viewNamesInUse.load(std::memory_order_relaxed))
+        {
+            bgfx::setViewName(static_cast<bgfx::ViewId>(viewId), "");
+        }
+
         return static_cast<bgfx::ViewId>(viewId);
+    }
+
+    void DeviceImpl::SetViewName(bgfx::ViewId viewId, const std::string& name)
+    {
+        m_viewNamesInUse.store(true, std::memory_order_relaxed);
+        bgfx::setViewName(viewId, name.data(), static_cast<int32_t>(name.size()));
     }
 
     bgfx::ViewId DeviceImpl::PeekNextViewId() const

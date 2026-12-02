@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 
@@ -103,6 +104,7 @@ namespace Babylon::Graphics
 
         bgfx::ViewId AcquireNewViewId();
         bgfx::ViewId PeekNextViewId() const;
+        void SetViewName(bgfx::ViewId viewId, const std::string& name);
         uint32_t ViewIdGeneration() const;
         bgfx::VertexLayoutHandle CreateVertexLayout(const bgfx::VertexLayout& layout);
         uint8_t AcquireClearPaletteIndex(const std::array<float, 4>& color);
@@ -180,6 +182,9 @@ namespace Babylon::Graphics
         // Cached view ids must be reacquired when this changes to preserve submission order
         // and avoid reusing a view assigned to different work in the next frame.
         std::atomic<uint32_t> m_viewIdGeneration{0};
+
+        // True once a view was named: from then on an acquired view has its old name taken off.
+        std::atomic<bool> m_viewNamesInUse{false};
         struct LayoutKey
         {
             uint16_t Stride{};
