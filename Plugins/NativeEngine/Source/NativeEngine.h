@@ -162,6 +162,11 @@ namespace Babylon
         void SetCommandDataStream(const Napi::CallbackInfo& info);
         void SubmitCommands(const Napi::CallbackInfo& info);
         void SetDrawStateTracking(const Napi::CallbackInfo& info);
+        Napi::Value CreateDrawList(const Napi::CallbackInfo& info);
+        void UpdateDrawList(const Napi::CallbackInfo& info);
+        void ExecuteDrawList(NativeDataStream::Reader& data);
+        // Decodes and executes commands until the reader has no more.
+        void RunCommands(NativeDataStream::Reader& reader);
         void PopulateFrameStats(const Napi::CallbackInfo& info);
         void BeginFrame(const Napi::CallbackInfo&);
         void EndFrame(const Napi::CallbackInfo&);
@@ -317,6 +322,38 @@ namespace Babylon
         // is not a draw of the run uses the encoder, and when submitCommands returns.
         void EndDrawRun();
 
+        // A draw list (createDrawList, updateDrawList, COMMAND_DRAWLIST): command words kept on this
+        // side, in entries of whole commands. The command executes the entries it selects as if their
+        // words stood in the stream in its place, so they draw through the same code, with the program,
+        // state and textures bound when it runs, and form a run like any draws (see DrawRun).
+        //
+        // The words hold the same native handles the stream does. Deleting what a handle names is a
+        // command too: the list's owner takes the entry out with updateDrawList before it writes one.
+        struct DrawList
+        {
+            struct Entry
+            {
+                uint32_t Offset{};
+                uint32_t Length{};
+            };
+            // Numbers of an entry's bounds: its sphere (x, y, z, radius; a negative radius: always
+            // drawn), then the least and the greatest corner of its world-axis box.
+            static constexpr size_t BOUNDS = 10;
+
+            std::vector<uint32_t> Words{};
+            std::vector<Entry> Entries{};
+            std::vector<double> Bounds{};
+        };
+        // How COMMAND_DRAWLIST selects entries: all of them; those an array of indices names, in its
+        // order; or those whose bounds six planes do not put outside (24 doubles: normal and distance).
+        enum class DrawListMode : uint32_t
+        {
+            All = 0,
+            Indices = 1,
+            Planes = 2,
+        };
+        bool m_executingDrawList{};
+
         // What the engine has done since it was created; populateFrameStats reports the sums, and a
         // caller takes the difference of two readings.
         struct Statistics
@@ -327,6 +364,10 @@ namespace Babylon
             // Uniforms sent with draws, and draws that set their texture bindings.
             uint64_t UniformWrites{};
             uint64_t TextureBinds{};
+            // Draw list commands executed, the entries they ran and the entries their planes left out.
+            uint64_t DrawLists{};
+            uint64_t DrawListEntries{};
+            uint64_t DrawListEntriesOutside{};
             // Time spent decoding and executing command streams in submitCommands.
             std::chrono::steady_clock::duration CommandDecode{};
         };

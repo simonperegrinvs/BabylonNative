@@ -920,6 +920,47 @@ namespace Babylon
         }
 
         using CommandFunctionPointerT = void (NativeEngine::*)(NativeDataStream::Reader&);
+
+        gsl::span<const uint8_t> TypedArrayBytes(const Napi::Value& value)
+        {
+            const auto array = value.As<Napi::TypedArray>();
+            return {static_cast<const uint8_t*>(array.ArrayBuffer().Data()) + array.ByteOffset(), array.ByteLength()};
+        }
+
+        // True when the bounds (see DrawList::BOUNDS) are outside one of six planes: the sphere first,
+        // then the box corner furthest along the plane. The products and sums are rounded one by one,
+        // in the order written, so the answer is the one the same expression gives in JavaScript.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma fp_contract(off)
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+        __attribute__((optimize("fp-contract=off")))
+#endif
+        bool OutsidePlanes(const double* bounds, const double* planes)
+        {
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+            const double radius = bounds[3];
+            if (radius < 0)
+            {
+                return false;
+            }
+            const double x = bounds[0], y = bounds[1], z = bounds[2];
+            for (size_t plane = 0; plane < 24; plane += 4)
+            {
+                const double nx = planes[plane], ny = planes[plane + 1], nz = planes[plane + 2], d = planes[plane + 3];
+                if (nx * x + ny * y + nz * z + d <= -radius ||
+                    nx * bounds[nx >= 0 ? 7 : 4] + ny * bounds[ny >= 0 ? 8 : 5] + nz * bounds[nz >= 0 ? 9 : 6] + d < 0)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma fp_contract(on)
+#endif
     }
 
     void BABYLON_API NativeEngine::Initialize(Napi::Env env)
@@ -1187,6 +1228,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETVIEWPORT", Napi::FunctionPointer::Create(env, &NativeEngine::SetViewPort)),
                 StaticValue("COMMAND_SETSCISSOR", Napi::FunctionPointer::Create(env, &NativeEngine::SetScissor)),
                 StaticValue("COMMAND_COPYTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTexture)),
+                StaticValue("COMMAND_DRAWLIST", Napi::FunctionPointer::Create(env, &NativeEngine::ExecuteDrawList)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
                 // bgfx resolves multisampled render targets into mipmapped storage before generating mips.
@@ -1247,6 +1289,8 @@ namespace Babylon
                 InstanceMethod("setCommandDataStream", &NativeEngine::SetCommandDataStream),
                 InstanceMethod("submitCommands", &NativeEngine::SubmitCommands),
                 InstanceMethod("setDrawStateTracking", &NativeEngine::SetDrawStateTracking),
+                InstanceMethod("createDrawList", &NativeEngine::CreateDrawList),
+                InstanceMethod("updateDrawList", &NativeEngine::UpdateDrawList),
 
                 InstanceMethod("populateFrameStats", &NativeEngine::PopulateFrameStats),
                 InstanceMethod("beginFrame", &NativeEngine::BeginFrame),
@@ -4116,14 +4160,178 @@ void main() {
 
         try
         {
-            while (reader.CanRead())
-            {
-                std::invoke(reader.ReadPointer<CommandFunctionPointerT>(), this, reader);
-            }
+            RunCommands(reader);
         }
         catch (const std::exception& exception)
         {
             throw Napi::Error::New(info.Env(), exception);
+        }
+    }
+
+    void NativeEngine::RunCommands(NativeDataStream::Reader& reader)
+    {
+        while (reader.CanRead())
+        {
+            std::invoke(reader.ReadPointer<CommandFunctionPointerT>(), this, reader);
+        }
+    }
+
+    Napi::Value NativeEngine::CreateDrawList(const Napi::CallbackInfo& info)
+    {
+        DrawList* list = new DrawList{};
+        return Napi::Pointer<DrawList>::Create(info.Env(), list, Napi::NapiPointerDeleter(list));
+    }
+
+    // updateDrawList(list, first, removed, words, lengths, bounds?): takes `removed` entries out of
+    // the list from entry `first` on and puts new ones in their place. `words` holds the new entries'
+    // command words one after another and `lengths` the number of words of each; `bounds`, when given,
+    // holds DrawList::BOUNDS numbers for each (a Float64Array). Without it the new entries are always drawn.
+    void NativeEngine::UpdateDrawList(const Napi::CallbackInfo& info)
+    {
+        DrawList& list = *info[0].As<Napi::Pointer<DrawList>>().Get();
+        const size_t first = info[1].As<Napi::Number>().Uint32Value();
+        const size_t removed = info[2].As<Napi::Number>().Uint32Value();
+        const auto wordBytes = TypedArrayBytes(info[3]);
+        const auto lengthBytes = TypedArrayBytes(info[4]);
+        const bool hasBounds = info.Length() > 5 && !info[5].IsUndefined() && !info[5].IsNull();
+        const auto boundBytes = hasBounds ? TypedArrayBytes(info[5]) : gsl::span<const uint8_t>{};
+
+        const size_t added = lengthBytes.size() / sizeof(uint32_t);
+        const size_t addedWords = wordBytes.size() / sizeof(uint32_t);
+        if (m_executingDrawList)
+        {
+            throw Napi::Error::New(info.Env(), "A draw list cannot change while one is drawn");
+        }
+        if (first > list.Entries.size() || removed > list.Entries.size() - first)
+        {
+            throw Napi::RangeError::New(info.Env(), "updateDrawList: the entries to replace are not in the list");
+        }
+        if (wordBytes.size() % sizeof(uint32_t) != 0 || lengthBytes.size() % sizeof(uint32_t) != 0 ||
+            (hasBounds && boundBytes.size() != added * DrawList::BOUNDS * sizeof(double)))
+        {
+            throw Napi::RangeError::New(info.Env(), "updateDrawList: expected 32-bit words and lengths, and ten 64-bit bounds an entry");
+        }
+        std::vector<uint32_t> lengths(added);
+        if (added != 0)
+        {
+            std::memcpy(lengths.data(), lengthBytes.data(), lengthBytes.size());
+        }
+        size_t total = 0;
+        for (const uint32_t length : lengths)
+        {
+            total += length;
+        }
+        if (total != addedWords || list.Words.size() + addedWords > UINT32_MAX)
+        {
+            throw Napi::RangeError::New(info.Env(), "updateDrawList: the lengths do not add up to the words");
+        }
+
+        const size_t wordsBegin = first < list.Entries.size() ? list.Entries[first].Offset : list.Words.size();
+        const size_t after = first + removed;
+        const size_t wordsEnd = after < list.Entries.size() ? list.Entries[after].Offset : list.Words.size();
+
+        list.Words.erase(list.Words.begin() + wordsBegin, list.Words.begin() + wordsEnd);
+        if (addedWords != 0)
+        {
+            list.Words.insert(list.Words.begin() + wordsBegin, addedWords, 0);
+            std::memcpy(list.Words.data() + wordsBegin, wordBytes.data(), wordBytes.size());
+        }
+
+        list.Entries.erase(list.Entries.begin() + first, list.Entries.begin() + after);
+        list.Entries.insert(list.Entries.begin() + first, added, DrawList::Entry{});
+        list.Bounds.erase(list.Bounds.begin() + first * DrawList::BOUNDS, list.Bounds.begin() + after * DrawList::BOUNDS);
+        list.Bounds.insert(list.Bounds.begin() + first * DrawList::BOUNDS, added * DrawList::BOUNDS, 0.0);
+        for (size_t index = 0; index < added; ++index)
+        {
+            double* bounds = list.Bounds.data() + (first + index) * DrawList::BOUNDS;
+            if (hasBounds)
+            {
+                std::memcpy(bounds, boundBytes.data() + index * DrawList::BOUNDS * sizeof(double), DrawList::BOUNDS * sizeof(double));
+            }
+            else
+            {
+                bounds[3] = -1.0;
+            }
+        }
+        uint32_t offset = static_cast<uint32_t>(wordsBegin);
+        for (size_t index = first; index < list.Entries.size(); ++index)
+        {
+            DrawList::Entry& entry = list.Entries[index];
+            if (index < first + added)
+            {
+                entry.Length = lengths[index - first];
+            }
+            entry.Offset = offset;
+            offset += entry.Length;
+        }
+    }
+
+    // Stream layout: DrawList*, mode (see DrawListMode), then for Indices a Uint32Array of entry
+    // indices, and for Planes a Uint32Array of 48 words holding 24 doubles.
+    void NativeEngine::ExecuteDrawList(NativeDataStream::Reader& data)
+    {
+        DrawList* list = data.ReadPointer<DrawList>();
+        const DrawListMode mode = static_cast<DrawListMode>(data.ReadUint32());
+        gsl::span<uint32_t> indices{};
+        std::array<double, 24> planes{};
+        if (mode == DrawListMode::Indices)
+        {
+            indices = data.ReadUint32Array();
+        }
+        else if (mode == DrawListMode::Planes)
+        {
+            const auto words = data.ReadUint32Array();
+            if (words.size_bytes() != sizeof(planes))
+            {
+                throw std::runtime_error{"A draw list's planes are 24 doubles"};
+            }
+            std::memcpy(planes.data(), words.data(), sizeof(planes));
+        }
+        else if (mode != DrawListMode::All)
+        {
+            throw std::runtime_error{"Unknown draw list mode"};
+        }
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A draw list cannot draw a draw list"};
+        }
+
+        m_executingDrawList = true;
+        const auto done = gsl::finally([this] { m_executingDrawList = false; });
+        ++m_statistics.DrawLists;
+
+        const gsl::span<uint32_t> words{list->Words};
+        NativeDataStream::Reader reader{words};
+        const auto run = [&](const DrawList::Entry& entry) {
+            reader.Reset(words.subspan(entry.Offset, entry.Length));
+            RunCommands(reader);
+            if (reader.Position() != entry.Length)
+            {
+                throw std::runtime_error{"A draw list entry does not hold whole commands"};
+            }
+            ++m_statistics.DrawListEntries;
+        };
+
+        if (mode == DrawListMode::Indices)
+        {
+            for (const uint32_t index : indices)
+            {
+                if (index >= list->Entries.size())
+                {
+                    throw std::runtime_error{"A draw list index names no entry"};
+                }
+                run(list->Entries[index]);
+            }
+            return;
+        }
+        for (size_t index = 0; index < list->Entries.size(); ++index)
+        {
+            if (mode == DrawListMode::Planes && OutsidePlanes(list->Bounds.data() + index * DrawList::BOUNDS, planes.data()))
+            {
+                ++m_statistics.DrawListEntriesOutside;
+                continue;
+            }
+            run(list->Entries[index]);
         }
     }
 
@@ -4141,6 +4349,9 @@ void main() {
         jsStatsObject.Set("runDraws", static_cast<double>(m_statistics.RunDraws));
         jsStatsObject.Set("uniformWrites", static_cast<double>(m_statistics.UniformWrites));
         jsStatsObject.Set("textureBinds", static_cast<double>(m_statistics.TextureBinds));
+        jsStatsObject.Set("drawLists", static_cast<double>(m_statistics.DrawLists));
+        jsStatsObject.Set("drawListEntries", static_cast<double>(m_statistics.DrawListEntries));
+        jsStatsObject.Set("drawListEntriesOutside", static_cast<double>(m_statistics.DrawListEntriesOutside));
     }
 
     void NativeEngine::BeginFrame(const Napi::CallbackInfo&)
