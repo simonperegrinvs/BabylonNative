@@ -35,6 +35,8 @@ namespace Babylon
     {
         std::vector<float> Data{};
         uint16_t ElementLength{};
+        // Listed in Program::ChangedUniforms.
+        bool Changed{};
     };
 
     class Program final
@@ -77,6 +79,10 @@ namespace Babylon
         const UniformInfo* GetUniformInfo(const std::string& name) const;
         bgfx::ProgramHandle Handle() const { return m_handle; }
         const std::map<uint16_t, UniformValue>& Uniforms() const { return m_uniforms; }
+        // The uniforms given another value since the last ClearChangedUniforms. A draw that follows
+        // a draw of the same program sends only these (see NativeEngine::DrawInternal).
+        const std::vector<std::pair<uint16_t, UniformValue*>>& ChangedUniforms() const { return m_changedUniforms; }
+        void ClearChangedUniforms();
         const std::map<std::string, uint32_t>& VertexAttributeLocations() const { return m_vertexAttributeLocations; }
         // The render target orientation uniform the shader compiler injects on top-left-origin
         // backends (see RENDER_TARGET_TRANSFORM_UNIFORM_NAME). Null on OpenGL and for compute.
@@ -93,6 +99,7 @@ namespace Babylon
         uintptr_t m_deviceID;
         bgfx::ProgramHandle m_handle;
         std::map<uint16_t, UniformValue> m_uniforms;
+        std::vector<std::pair<uint16_t, UniformValue*>> m_changedUniforms;
         std::map<std::string, uint16_t> m_uniformNameToIndex;
         std::map<uint16_t, UniformInfo> m_uniformInfos;
         std::map<std::string, uint32_t> m_vertexAttributeLocations;

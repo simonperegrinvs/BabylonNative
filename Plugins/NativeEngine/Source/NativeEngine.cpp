@@ -1246,6 +1246,7 @@ namespace Babylon
 
                 InstanceMethod("setCommandDataStream", &NativeEngine::SetCommandDataStream),
                 InstanceMethod("submitCommands", &NativeEngine::SubmitCommands),
+                InstanceMethod("setDrawStateTracking", &NativeEngine::SetDrawStateTracking),
 
                 InstanceMethod("populateFrameStats", &NativeEngine::PopulateFrameStats),
                 InstanceMethod("beginFrame", &NativeEngine::BeginFrame),
@@ -1811,6 +1812,7 @@ void main() {
 
     void NativeEngine::DeleteProgram(NativeDataStream::Reader& data)
     {
+        EndDrawRun();
         data.ReadPointer<Program>()->Dispose();
     }
 
@@ -2948,19 +2950,40 @@ void main() {
         bound.NumLayers = texture->ViewNumLayers() != 0 ? texture->ViewNumLayers() : UINT16_MAX;
         bound.MaxLod = texture->SamplerMaxLod();
         bound.PointSampleHeight = PointSampleHeight(*texture);
-        m_boundTextures[uniformInfo->Stage] = bound;
+
+        const auto [it, added] = m_boundTextures.try_emplace(uniformInfo->Stage, bound);
+        if (added)
+        {
+            ++m_boundTexturesVersion;
+            return;
+        }
+        BoundTexture& current = it->second;
+        if (current.Texture.idx != bound.Texture.idx || current.Flags != bound.Flags ||
+            current.FirstLayer != bound.FirstLayer || current.NumLayers != bound.NumLayers ||
+            current.MaxLod != bound.MaxLod || current.PointSampleHeight != bound.PointSampleHeight)
+        {
+            current = bound;
+            ++m_boundTexturesVersion;
+        }
     }
 
     void NativeEngine::UnsetTexture(NativeDataStream::Reader& data)
     {
         const UniformInfo* uniformInfo = data.ReadPointer<UniformInfo>();
 
-        m_boundTextures.erase(uniformInfo->Stage);
+        if (m_boundTextures.erase(uniformInfo->Stage) != 0)
+        {
+            ++m_boundTexturesVersion;
+        }
     }
 
     void NativeEngine::DiscardAllTextures(NativeDataStream::Reader&)
     {
-        m_boundTextures.clear();
+        if (!m_boundTextures.empty())
+        {
+            m_boundTextures.clear();
+            ++m_boundTexturesVersion;
+        }
     }
 
     void NativeEngine::ApplyBoundTextures(bgfx::Encoder* encoder)
@@ -2985,7 +3008,15 @@ void main() {
         // Deleting a bound WebGL texture unbinds it.
         for (auto it = m_boundTextures.begin(); it != m_boundTextures.end();)
         {
-            it = it->second.Texture.idx == texture->Handle().idx ? m_boundTextures.erase(it) : std::next(it);
+            if (it->second.Texture.idx == texture->Handle().idx)
+            {
+                it = m_boundTextures.erase(it);
+                ++m_boundTexturesVersion;
+            }
+            else
+            {
+                ++it;
+            }
         }
         m_deviceContext.RemoveTexture(texture->Handle());
         texture->Dispose();
@@ -3578,11 +3609,13 @@ void main() {
     // TODO: This doesn't get called when an Engine instance is disposed.
     void NativeEngine::DeleteFrameBuffer(NativeDataStream::Reader& data)
     {
+        EndDrawRun();
         data.ReadPointer<Graphics::FrameBuffer>()->Dispose();
     }
 
     void NativeEngine::BindFrameBuffer(NativeDataStream::Reader& data)
     {
+        EndDrawRun();
         Graphics::FrameBuffer* frameBuffer = data.ReadPointer<Graphics::FrameBuffer>();
         if (m_boundFrameBuffer != nullptr)
         {
@@ -3595,6 +3628,7 @@ void main() {
 
     void NativeEngine::UnbindFrameBuffer(NativeDataStream::Reader& data)
     {
+        EndDrawRun();
         const Graphics::FrameBuffer* frameBuffer = data.ReadPointer<Graphics::FrameBuffer>();
 
         assert(m_boundFrameBuffer == frameBuffer);
@@ -3607,6 +3641,7 @@ void main() {
 
     void NativeEngine::GenerateMipMaps(NativeDataStream::Reader& data)
     {
+        EndDrawRun();
         data.ReadPointer<Graphics::Texture>()->GenerateMipMaps();
         if (m_boundFrameBuffer != nullptr)
         {
@@ -3647,9 +3682,13 @@ void main() {
         const uint32_t indexCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
-        bgfx::Encoder* encoder = GetEncoder();
+        bgfx::Encoder* encoder = GetDrawEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
-        GetBoundFrameBuffer();
+        // The bindings of a run this draw does not go on with leave the encoder before it too.
+        if (!DrawRunContinues(encoder, GetBoundFrameBuffer()))
+        {
+            EndDrawRun();
+        }
         const auto instanceDataLayout = GetInstanceDataLayout();
         bool shouldDraw = true;
         if (m_boundVertexArray != nullptr)
@@ -3680,6 +3719,7 @@ void main() {
         if (!shouldDraw)
         {
             // Drop the bindings made for the skipped draw, as Submit would, so they cannot leak into the next draw.
+            EndDrawRun();
             encoder->discard(BGFX_DISCARD_ALL);
             return;
         }
@@ -3706,9 +3746,13 @@ void main() {
         const uint32_t verticesCount = data.ReadUint32();
         const uint32_t instanceCount = instanced ? data.ReadUint32() : 0;
 
-        bgfx::Encoder* encoder = GetEncoder();
+        bgfx::Encoder* encoder = GetDrawEncoder();
         // A pending back buffer reset clears the encoder, so run it before binding geometry.
-        GetBoundFrameBuffer();
+        // The bindings of a run this draw does not go on with leave the encoder before it too.
+        if (!DrawRunContinues(encoder, GetBoundFrameBuffer()))
+        {
+            EndDrawRun();
+        }
         const auto instanceDataLayout = GetInstanceDataLayout();
         bool shouldDraw = true;
         if (m_boundVertexArray != nullptr)
@@ -3736,6 +3780,7 @@ void main() {
         if (!shouldDraw)
         {
             // Drop the bindings made for the skipped draw, as Submit would, so they cannot leak into the next draw.
+            EndDrawRun();
             encoder->discard(BGFX_DISCARD_ALL);
             return;
         }
@@ -4019,6 +4064,7 @@ void main() {
         // bgfx view rectangles use a top-left origin on every renderer.
         const float yOrigin = 1.f - y - height;
 
+        EndDrawRun();
         GetBoundFrameBuffer().SetViewPort(x, yOrigin, width, height);
     }
 
@@ -4030,6 +4076,7 @@ void main() {
         const float height{data.ReadFloat32()};
 
         m_scissor = {x, y, width, height};
+        EndDrawRun();
         GetBoundFrameBuffer().SetScissor(x, y, width, height);
     }
 
@@ -4061,6 +4108,9 @@ void main() {
         m_runtime.Dispatch([scope = std::make_shared<Graphics::FrameCompletionScope>(
             m_deviceContext.AcquireFrameCompletionScope())](auto) {});
 
+        // A run of draws stays inside one call: other users of the frame's encoder run between calls.
+        const auto endDrawRun = gsl::finally([this] { EndDrawRun(); });
+
         try
         {
             while (reader.CanRead())
@@ -4073,6 +4123,7 @@ void main() {
             throw Napi::Error::New(info.Env(), exception);
         }
     }
+
     void NativeEngine::PopulateFrameStats(const Napi::CallbackInfo& info)
     {
         const auto stats{bgfx::getStats()};
@@ -4207,6 +4258,8 @@ void main() {
             m_instanceRepacker = std::make_unique<InstanceRepacker>(m_deviceContext);
         }
 
+        // The dispatch binds its own buffers and clears the encoder's bindings.
+        EndDrawRun();
         return m_instanceRepacker->Repack(GetBoundFrameBuffer(), vertexArray, vertexArray->GetInstances(), instanceDataLayout, instanceCount);
     }
 
@@ -4227,6 +4280,7 @@ void main() {
             }
 
             // Transform feedback may have written the contents on the GPU only, so copy there.
+            EndDrawRun();
             auto restrided = m_storageBufferCopier->CopyWithStride(*encoder, GetBoundFrameBuffer(), *storage, stride);
             vertexBuffer.ReplaceGpuStorage(std::move(restrided));
         });
@@ -4263,25 +4317,49 @@ void main() {
                 break;
         }
 
-        for (const auto& it : m_currentProgram->Uniforms())
+        // A draw that goes on with a run (see DrawRun) finds in bgfx the uniforms the draws before it
+        // sent, and in the encoder their texture bindings.
+        const Graphics::FrameBuffer& transformFrameBuffer = GetBoundFrameBuffer();
+        const bool continuesRun = DrawRunContinues(encoder, transformFrameBuffer);
+        if (!continuesRun)
         {
-            const UniformValue& value = it.second;
-            encoder->setUniform({it.first}, value.Data.data(), value.ElementLength);
+            EndDrawRun();
         }
-        for (const auto& [stage, uniform] : m_currentProgram->SamplerStateUniforms())
+        const bool sameTextures = continuesRun && m_drawRun.TexturesVersion == m_boundTexturesVersion;
+
+        if (continuesRun)
         {
-            const auto texture = m_boundTextures.find(stage);
-            const float values[4]{
-                texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
-            encoder->setUniform(uniform, values);
+            for (const auto& [handle, value] : m_currentProgram->ChangedUniforms())
+            {
+                encoder->setUniform({handle}, value->Data.data(), value->ElementLength);
+            }
+        }
+        else
+        {
+            for (const auto& it : m_currentProgram->Uniforms())
+            {
+                const UniformValue& value = it.second;
+                encoder->setUniform({it.first}, value.Data.data(), value.ElementLength);
+            }
+        }
+        m_currentProgram->ClearChangedUniforms();
+        if (!sameTextures)
+        {
+            for (const auto& [stage, uniform] : m_currentProgram->SamplerStateUniforms())
+            {
+                const auto texture = m_boundTextures.find(stage);
+                const float values[4]{
+                    texture == m_boundTextures.end() ? 0.0f : texture->second.PointSampleHeight, 0.0f, 0.0f, 0.0f};
+                encoder->setUniform(uniform, values);
+            }
         }
 
         // Resolve the injected render target transform (see RENDER_TARGET_TRANSFORM_UNIFORM_NAME).
         // The height must be the bound framebuffer's, not the bgfx view rect's: FrameBuffer::SetBgfxViewPortAndScissor
         // narrows the view rect to the viewport whenever one is set, while gl_FragCoord is relative to the whole target.
-        const Graphics::FrameBuffer& transformFrameBuffer = GetBoundFrameBuffer();
+        // A run stays on one frame buffer, so its first draw's value stands.
         const bool glRowOrder = transformFrameBuffer.GLRowOrder();
-        if (const UniformInfo* renderTargetTransform = m_currentProgram->RenderTargetTransformUniform())
+        if (const UniformInfo* renderTargetTransform = continuesRun ? nullptr : m_currentProgram->RenderTargetTransformUniform())
         {
             const float transform[4]{
                 glRowOrder ? 0.0f : static_cast<float>(transformFrameBuffer.Height()),
@@ -4343,8 +4421,56 @@ void main() {
 
         boundFrameBuffer.SetStencil(*encoder, m_stencilState);
 
-        ApplyBoundTextures(encoder);
-        boundFrameBuffer.Submit(*encoder, programHandle, BGFX_DISCARD_ALL);
+        if (!sameTextures)
+        {
+            ApplyBoundTextures(encoder);
+        }
+        if (!m_drawStateTracking)
+        {
+            boundFrameBuffer.Submit(*encoder, programHandle, BGFX_DISCARD_ALL);
+            return;
+        }
+
+        // Recorded before the submit, so the bindings leave the encoder even when the submit throws.
+        m_drawRun.Drawn = m_currentProgram;
+        m_drawRun.Target = &boundFrameBuffer;
+        m_drawRun.Encoder = encoder;
+        m_drawRun.ViewIdGeneration = m_deviceContext.ViewIdGeneration();
+        m_drawRun.TexturesVersion = m_boundTexturesVersion;
+        m_drawRun.HoldsBindings = true;
+        boundFrameBuffer.Submit(*encoder, programHandle, BGFX_DISCARD_ALL & ~BGFX_DISCARD_BINDINGS);
+    }
+
+    bool NativeEngine::DrawRunContinues(const bgfx::Encoder* encoder, const Graphics::FrameBuffer& frameBuffer) const
+    {
+        return m_drawStateTracking && m_drawRun.HoldsBindings && m_drawRun.Drawn == m_currentProgram &&
+            m_drawRun.Target == &frameBuffer && m_drawRun.Encoder == encoder &&
+            m_drawRun.ViewIdGeneration == m_deviceContext.ViewIdGeneration();
+    }
+
+    void NativeEngine::EndDrawRun()
+    {
+        if (!m_drawRun.HoldsBindings)
+        {
+            return;
+        }
+
+        m_drawRun.HoldsBindings = false;
+        m_drawRun.Drawn = nullptr;
+        m_drawRun.Target = nullptr;
+        // A run ends before anything can replace the frame's encoder, so it is still the active one.
+        if (m_drawRun.Encoder == m_deviceContext.GetActiveEncoder() &&
+            m_drawRun.ViewIdGeneration == m_deviceContext.ViewIdGeneration())
+        {
+            m_drawRun.Encoder->discard(BGFX_DISCARD_BINDINGS);
+        }
+        m_drawRun.Encoder = nullptr;
+    }
+
+    void NativeEngine::SetDrawStateTracking(const Napi::CallbackInfo& info)
+    {
+        EndDrawRun();
+        m_drawStateTracking = info[0].As<Napi::Boolean>().Value();
     }
 
     Graphics::FrameBuffer& NativeEngine::GetBoundFrameBuffer()
@@ -4384,6 +4510,7 @@ void main() {
         }
 
         m_defaultFrameBufferNeedsReset.Set(false);
+        EndDrawRun();
 
         const uint16_t flags = static_cast<uint16_t>((m_defaultFrameBuffer.HasDepth() ? BGFX_CLEAR_DEPTH : 0) | (m_defaultFrameBuffer.HasStencil() ? BGFX_CLEAR_STENCIL : 0));
         if (flags == 0)
@@ -4435,6 +4562,12 @@ void main() {
     }
 
     bgfx::Encoder* NativeEngine::GetEncoder()
+    {
+        EndDrawRun();
+        return GetDrawEncoder();
+    }
+
+    bgfx::Encoder* NativeEngine::GetDrawEncoder()
     {
         // Check the view budget at this common recording boundary.
         m_deviceContext.CheckViewBudget();

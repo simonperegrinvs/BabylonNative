@@ -3,6 +3,7 @@
 #include <arcana/tracing/trace_region.h>
 
 #include <cassert>
+#include <cstring>
 #include <stdexcept>
 
 namespace
@@ -249,6 +250,7 @@ namespace Babylon
         }
         m_instancedVariants.clear();
 
+        m_changedUniforms.clear();
         m_uniforms.clear();
         m_uniformNameToIndex.clear();
         m_uniformInfos.clear();
@@ -263,13 +265,27 @@ namespace Babylon
 
     void Program::SetUniform(bgfx::UniformHandle handle, gsl::span<const float> data, size_t elementLength)
     {
-        UniformValue& value = m_uniforms[handle.idx];
+        const auto [itValue, added] = m_uniforms.try_emplace(handle.idx);
+        UniformValue& value = itValue->second;
 
         const auto itUniformInfo{m_uniformInfos.find(handle.idx)};
 
         if (itUniformInfo != m_uniformInfos.end())
         {
             elementLength = std::min(itUniformInfo->second.MaxElementLength, elementLength);
+        }
+
+        // The same bytes again leave the uniform as the last draw sent it.
+        if (!added && value.ElementLength == elementLength && value.Data.size() == data.size() &&
+            (data.empty() || std::memcmp(value.Data.data(), data.data(), data.size_bytes()) == 0))
+        {
+            return;
+        }
+
+        if (!value.Changed)
+        {
+            value.Changed = true;
+            m_changedUniforms.emplace_back(handle.idx, &value);
         }
 
         value.Data.assign(data.begin(), data.end());
@@ -298,6 +314,15 @@ namespace Babylon
         }()));
 
         value.ElementLength = static_cast<uint16_t>(elementLength);
+    }
+
+    void Program::ClearChangedUniforms()
+    {
+        for (const auto& changed : m_changedUniforms)
+        {
+            changed.second->Changed = false;
+        }
+        m_changedUniforms.clear();
     }
 
     const UniformInfo* Program::GetUniformInfo(const std::string& name) const

@@ -160,6 +160,7 @@ namespace Babylon
         void SetScissor(NativeDataStream::Reader& data);
         void SetCommandDataStream(const Napi::CallbackInfo& info);
         void SubmitCommands(const Napi::CallbackInfo& info);
+        void SetDrawStateTracking(const Napi::CallbackInfo& info);
         void PopulateFrameStats(const Napi::CallbackInfo& info);
         void BeginFrame(const Napi::CallbackInfo&);
         void EndFrame(const Napi::CallbackInfo&);
@@ -173,7 +174,11 @@ namespace Babylon
         // the buffer with into storage with the draw stride. Same call-order rule as above.
         void MatchStorageVertexStrides(bgfx::Encoder* encoder, VertexArray& vertexArray);
 
+        // The encoder for anything but a draw. It ends the run of draws (see DrawRun), because what
+        // takes the encoder may leave its own bindings and uniforms in it.
         bgfx::Encoder* GetEncoder();
+        // The encoder for a draw, which may go on with the run.
+        bgfx::Encoder* GetDrawEncoder();
         Graphics::FrameBuffer& GetBoundFrameBuffer();
         void BindWithScissor(Graphics::FrameBuffer& frameBuffer);
         void ResetDefaultFrameBuffer();
@@ -283,7 +288,33 @@ namespace Babylon
             float PointSampleHeight{};
         };
         std::map<uint8_t, BoundTexture> m_boundTextures{};
+        // Counts the changes of m_boundTextures, so a draw can tell that the bindings it left in the
+        // encoder still stand.
+        uint64_t m_boundTexturesVersion{};
         void ApplyBoundTextures(bgfx::Encoder* encoder);
+
+        // Draw state tracking (setDrawStateTracking, off by default). A run is a sequence of draws of
+        // one program into one frame buffer, recorded through one encoder in one submitCommands call
+        // with nothing between them but state, uniform, texture and vertex array commands. bgfx keeps
+        // the value of a uniform until another draw writes it, and a view draws in recording order, so
+        // a draw that goes on with a run sends only the uniforms that changed since the draw before
+        // it, and leaves the texture bindings in the encoder while the bound textures are the same.
+        struct DrawRun
+        {
+            const Program* Drawn{};
+            const Graphics::FrameBuffer* Target{};
+            bgfx::Encoder* Encoder{};
+            uint32_t ViewIdGeneration{};
+            uint64_t TexturesVersion{};
+            // The encoder holds the texture bindings of the run's last draw.
+            bool HoldsBindings{};
+        };
+        DrawRun m_drawRun{};
+        bool m_drawStateTracking{};
+        bool DrawRunContinues(const bgfx::Encoder* encoder, const Graphics::FrameBuffer& frameBuffer) const;
+        // Ends the run and takes its texture bindings out of the encoder. Called before anything that
+        // is not a draw of the run uses the encoder, and when submitCommands returns.
+        void EndDrawRun();
 
         // TODO: This should be changed to a non-owning ref once multi-update is available.
         NativeDataStream* m_commandStream{};
