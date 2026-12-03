@@ -7,6 +7,7 @@
 
 #include "JsConsoleLogger.h"
 #include "InstanceRepacker.h"
+#include "ImagePreparation.h"
 #include "StorageBufferCopier.h"
 #include "StorageBuffer.h"
 
@@ -491,7 +492,7 @@ namespace Babylon
                 const bimg::TextureFormat::Enum srcFormat{image->m_format};
 
                 bimg::ImageContainer* oldImage{image};
-                image = bimg::imageConvert(&allocator, bimg::TextureFormat::RGBA8, *image, false);
+                image = ImagePreparation::ConvertToRgba8(allocator, *image);
                 bimg::imageFree(oldImage);
 
                 if (image == nullptr)
@@ -527,7 +528,9 @@ namespace Babylon
                     const bimg::TextureFormat::Enum srcFormat{image->m_format};
 
                     bimg::ImageContainer* oldImage{image};
-                    image = bimg::imageConvert(&allocator, dstFormat, *image, false);
+                    image = dstFormat == bimg::TextureFormat::RGBA8
+                        ? ImagePreparation::ConvertToRgba8(allocator, *image)
+                        : bimg::imageConvert(&allocator, dstFormat, *image, false);
                     bimg::imageFree(oldImage);
 
                     if (image == nullptr)
@@ -538,7 +541,7 @@ namespace Babylon
                 }
 
                 bimg::ImageContainer* oldImage{image};
-                image = bimg::imageGenerateMips(&allocator, *image, srgb);
+                image = ImagePreparation::GenerateMips(allocator, *image, srgb);
                 bimg::imageFree(oldImage);
 
                 if (image == nullptr)
@@ -1292,6 +1295,8 @@ namespace Babylon
                 InstanceMethod("setCommandDataStream", &NativeEngine::SetCommandDataStream),
                 InstanceMethod("submitCommands", &NativeEngine::SubmitCommands),
                 InstanceMethod("setDrawStateTracking", &NativeEngine::SetDrawStateTracking),
+                InstanceMethod("setImagePreparation", &NativeEngine::SetImagePreparation),
+                InstanceMethod("getImagePreparationCounts", &NativeEngine::GetImagePreparationCounts),
                 InstanceMethod("createDrawList", &NativeEngine::CreateDrawList),
                 InstanceMethod("updateDrawList", &NativeEngine::UpdateDrawList),
 
@@ -4798,6 +4803,29 @@ void main() {
     {
         EndDrawRun();
         m_drawStateTracking = info[0].As<Napi::Boolean>().Value();
+    }
+
+    // 0: bimg's steps from a decoded image to a texture's bytes (the default). 1: the same bytes by shorter
+    // steps where one is known. 2: both, compared; getImagePreparationCounts says how many differed.
+    // The choice is the process's: images are prepared on pool threads, whichever engine asked.
+    void NativeEngine::SetImagePreparation(const Napi::CallbackInfo& info)
+    {
+        const uint32_t steps{info[0].As<Napi::Number>().Uint32Value()};
+        if (steps > static_cast<uint32_t>(ImagePreparation::Steps::Compared))
+        {
+            throw Napi::Error::New(info.Env(), "setImagePreparation takes 0 (library), 1 (short) or 2 (compared).");
+        }
+        ImagePreparation::SetSteps(static_cast<ImagePreparation::Steps>(steps));
+    }
+
+    Napi::Value NativeEngine::GetImagePreparationCounts(const Napi::CallbackInfo& info)
+    {
+        const ImagePreparation::Counts counts{ImagePreparation::GetCounts()};
+        Napi::Object result{Napi::Object::New(info.Env())};
+        result.Set("short", Napi::Value::From(info.Env(), counts.Short));
+        result.Set("compared", Napi::Value::From(info.Env(), counts.Compared));
+        result.Set("different", Napi::Value::From(info.Env(), counts.Different));
+        return result;
     }
 
     Graphics::FrameBuffer& NativeEngine::GetBoundFrameBuffer()
