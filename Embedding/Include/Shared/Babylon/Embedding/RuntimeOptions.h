@@ -18,6 +18,10 @@ namespace Babylon::Embedding
         // Maximum frames queued to the GPU. Zero selects the bgfx default.
         uint8_t maxFrameLatency{1};
 
+        // Run bgfx's backend on a thread of its own, overlapping the next frame's script (one more frame
+        // of latency). See Graphics::Configuration::RenderThread.
+        bool renderThread{false};
+
         // Enable the JavaScript debugger. Only implemented for V8 and Chakra.
         bool enableDebugger{false};
 

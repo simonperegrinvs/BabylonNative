@@ -54,6 +54,12 @@ namespace Babylon::Graphics
         // Maximum frames queued to the GPU. Zero selects the bgfx default.
         uint8_t MaxFrameLatency{1};
 
+        // When enabled, bgfx runs its backend (command execution, submission and present) on a thread of
+        // its own, so a frame's backend work overlaps the next frame's script: a frame costs the longer of
+        // the two instead of their sum, and reaches the screen one frame later. When disabled (the
+        // default), the thread that finishes frames runs the backend inside bgfx::frame.
+        bool RenderThread{};
+
         // When enabled, back buffer will be premultiplied with alpha value.
         bool AlphaPremultiplied{};
 

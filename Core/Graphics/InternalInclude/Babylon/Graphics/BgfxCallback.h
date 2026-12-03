@@ -1,8 +1,10 @@
 #pragma once
 
 #include <atomic>
+#include <deque>
 #include <exception>
 #include <functional>
+#include <mutex>
 #include <queue>
 #include <vector>
 
@@ -42,6 +44,11 @@ namespace Babylon::Graphics
         // Complete submitted screenshots with operation_canceled.
         void CancelScreenShots();
         void CaptureNextScreenShot();
+        // Closes the callbacks and the capture added since the last submit into one frame's request. A
+        // screenshot answers the oldest submitted request, so with a render thread, whose screenshot of a
+        // frame arrives while the next frame adds its own callbacks, each frame still gets its own picture.
+        // A screenshot with no submitted request answers what was added since the last one.
+        void SubmitScreenShot();
         void CompleteScreenShot(const CaptureData& data);
         void SetDiagnosticOutput(std::function<void(const char* output)> outputFunction);
         void trace(const char* _filePath, uint16_t _line, const char* _format, ...);
@@ -68,8 +75,18 @@ namespace Babylon::Graphics
         std::atomic<bool> m_deviceLost{false};
         std::function<void(const char* output)> m_outputFunction;
 
-        std::queue<ScreenShotCallback> m_submittedScreenShotCallbacks;
-        bool m_captureScreenShot{};
+        struct ScreenShotRequest
+        {
+            std::vector<ScreenShotCallback> Callbacks;
+            bool Capture{};
+        };
+        // The oldest submitted request, or what was added since the last screenshot when none was submitted.
+        ScreenShotRequest TakeScreenShotRequest();
+
+        // screenShot runs on bgfx's render thread when it has one; the requests are added on the API thread.
+        mutable std::mutex m_screenShotMutex;
+        std::deque<ScreenShotRequest> m_submittedScreenShots;
+        ScreenShotRequest m_nextScreenShot;
 
         CaptureData m_captureData{};
         const std::function<void(const CaptureData&)> m_captureCallback{};

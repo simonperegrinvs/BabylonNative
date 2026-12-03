@@ -251,6 +251,7 @@ namespace Babylon::Graphics
                 bgfx::Init InitState{};
                 bool Initialized{};
                 bool Dirty{};
+                bool RenderThread{};
             } Bgfx{};
 
             struct

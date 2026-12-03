@@ -118,6 +118,60 @@ TEST(BgfxCallback, CoalescesScreenshotsAndCapture)
     EXPECT_EQ(screenshots, 3u);
 }
 
+TEST(BgfxCallback, EachSubmittedFrameGetsItsOwnScreenshot)
+{
+    // With a render thread, frame 1's screenshot arrives after frame 2 has added and submitted its own request.
+    const std::array<uint8_t, 4> firstPixels{1, 2, 3, 4};
+    const std::array<uint8_t, 4> secondPixels{5, 6, 7, 8};
+    const BgfxCallback::CaptureData first{1, 1, 4, bgfx::TextureFormat::RGBA8, false, firstPixels.data(), 4};
+    const BgfxCallback::CaptureData second{1, 1, 4, bgfx::TextureFormat::RGBA8, false, secondPixels.data(), 4};
+    size_t captures{};
+    BgfxCallback callback{[&](const auto& captured) {
+        ++captures;
+        EXPECT_EQ(captured.Data, secondPixels.data());
+    }};
+    std::vector<int> answered;
+    callback.AddScreenShotCallback([&](const auto& captured) {
+        ASSERT_FALSE(captured.has_error());
+        EXPECT_EQ(captured.value(), (std::vector<uint8_t>{1, 2, 3, 4}));
+        answered.push_back(1);
+    });
+    callback.SubmitScreenShot();
+    callback.AddScreenShotCallback([&](const auto& captured) {
+        ASSERT_FALSE(captured.has_error());
+        EXPECT_EQ(captured.value(), (std::vector<uint8_t>{5, 6, 7, 8}));
+        answered.push_back(2);
+    });
+    callback.CaptureNextScreenShot();
+    callback.SubmitScreenShot();
+
+    callback.CompleteScreenShot(first);
+    EXPECT_EQ(answered, (std::vector<int>{1}));
+    EXPECT_EQ(captures, 0u);
+    EXPECT_TRUE(callback.HasPendingScreenShotCallbacks());
+
+    callback.CompleteScreenShot(second);
+    EXPECT_EQ(answered, (std::vector<int>{1, 2}));
+    EXPECT_EQ(captures, 1u);
+    EXPECT_FALSE(callback.HasPendingScreenShotCallbacks());
+}
+
+TEST(BgfxCallback, CancelingCoversSubmittedAndGatheredRequests)
+{
+    BgfxCallback callback{[](const auto&) {}};
+    size_t canceled{};
+    const auto cancelOnly = [&](const auto& result) {
+        EXPECT_TRUE(result.has_error());
+        ++canceled;
+    };
+    callback.AddScreenShotCallback(cancelOnly);
+    callback.SubmitScreenShot();
+    callback.AddScreenShotCallback(cancelOnly);
+    callback.CancelScreenShots();
+    EXPECT_EQ(canceled, 2u);
+    EXPECT_FALSE(callback.HasPendingScreenShotCallbacks());
+}
+
 TEST(BgfxCallback, CaptureDoesNotRequireScreenshotCallback)
 {
     const std::array<uint8_t, 4> pixels{1, 2, 3, 4};

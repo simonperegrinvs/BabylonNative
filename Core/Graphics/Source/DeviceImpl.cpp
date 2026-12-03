@@ -49,6 +49,7 @@ namespace Babylon::Graphics
     {
         std::scoped_lock lock{m_state.Mutex};
         m_state.Bgfx.Initialized = false;
+        m_state.Bgfx.RenderThread = config.RenderThread;
 
         auto& init = m_state.Bgfx.InitState;
         init.callback = &m_bgfxCallback;
@@ -268,8 +269,13 @@ namespace Babylon::Graphics
             // Set the thread affinity (all other rendering operations must happen on this thread).
             m_renderThreadAffinity = std::this_thread::get_id();
 
-            // This tells bgfx to not create its own render thread.
-            bgfx::renderFrame();
+            // Calling renderFrame before init tells bgfx to not create its own render thread; without the
+            // call, init starts one and this thread stays the API thread. bgfx remembers the call for the
+            // process, so a later device in the same process cannot have the thread once one went without.
+            if (!m_state.Bgfx.RenderThread)
+            {
+                bgfx::renderFrame();
+            }
 
             bool ready = false;
             const auto rollback = gsl::finally([&] {
@@ -930,6 +936,9 @@ namespace Babylon::Graphics
         {
             throw std::runtime_error{"Cannot capture without a window or an external back buffer."};
         }
+        // What this frame asked for is answered by this frame's picture, even when a render thread delivers it
+        // after the next frame has asked for its own.
+        m_bgfxCallback.SubmitScreenShot();
 #ifdef GRAPHICS_BACK_BUFFER_SUPPORT
         if (bgfx::isValid(m_externalBackBuffer.FrameBuffer))
         {

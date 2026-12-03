@@ -9,6 +9,7 @@
 #include <stdarg.h>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 #if BX_PLATFORM_WINDOWS
 #   ifndef WIN32_LEAN_AND_MEAN
@@ -42,31 +43,67 @@ namespace Babylon::Graphics
 
     void BgfxCallback::AddScreenShotCallback(ScreenShotCallback callback)
     {
-        m_submittedScreenShotCallbacks.emplace(std::move(callback));
+        std::scoped_lock lock{m_screenShotMutex};
+        m_nextScreenShot.Callbacks.push_back(std::move(callback));
     }
 
     bool BgfxCallback::HasPendingScreenShotCallbacks() const
     {
-        return !m_submittedScreenShotCallbacks.empty();
+        std::scoped_lock lock{m_screenShotMutex};
+        if (!m_nextScreenShot.Callbacks.empty())
+        {
+            return true;
+        }
+        for (const auto& request : m_submittedScreenShots)
+        {
+            if (!request.Callbacks.empty())
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     void BgfxCallback::CancelScreenShots()
     {
-        const auto error = ReadbackCanceled();
-        m_captureScreenShot = false;
-        std::queue<ScreenShotCallback> submittedCallbacks;
-        submittedCallbacks.swap(m_submittedScreenShotCallbacks);
-        while (!submittedCallbacks.empty())
+        std::deque<ScreenShotRequest> requests;
         {
-            auto callback = std::move(submittedCallbacks.front());
-            submittedCallbacks.pop();
-            callback(arcana::make_unexpected(error));
+            std::scoped_lock lock{m_screenShotMutex};
+            requests.swap(m_submittedScreenShots);
+            requests.push_back(std::exchange(m_nextScreenShot, ScreenShotRequest{}));
+        }
+        const auto error = ReadbackCanceled();
+        for (auto& request : requests)
+        {
+            for (auto& callback : request.Callbacks)
+            {
+                callback(arcana::make_unexpected(error));
+            }
         }
     }
 
     void BgfxCallback::CaptureNextScreenShot()
     {
-        m_captureScreenShot = true;
+        std::scoped_lock lock{m_screenShotMutex};
+        m_nextScreenShot.Capture = true;
+    }
+
+    void BgfxCallback::SubmitScreenShot()
+    {
+        std::scoped_lock lock{m_screenShotMutex};
+        m_submittedScreenShots.push_back(std::exchange(m_nextScreenShot, ScreenShotRequest{}));
+    }
+
+    BgfxCallback::ScreenShotRequest BgfxCallback::TakeScreenShotRequest()
+    {
+        std::scoped_lock lock{m_screenShotMutex};
+        if (m_submittedScreenShots.empty())
+        {
+            return std::exchange(m_nextScreenShot, ScreenShotRequest{});
+        }
+        auto request = std::move(m_submittedScreenShots.front());
+        m_submittedScreenShots.pop_front();
+        return request;
     }
 
     void BgfxCallback::CompleteScreenShot(const CaptureData& data)
@@ -183,13 +220,13 @@ namespace Babylon::Graphics
         {
             return;
         }
-        assert(m_captureScreenShot || !m_submittedScreenShotCallbacks.empty());
-        if (m_captureScreenShot)
+        auto request = TakeScreenShotRequest();
+        assert(request.Capture || !request.Callbacks.empty());
+        if (request.Capture)
         {
-            m_captureScreenShot = false;
             m_captureCallback(CaptureData{width, height, pitch, format, yflip, data, size});
         }
-        if (m_submittedScreenShotCallbacks.empty())
+        if (request.Callbacks.empty())
         {
             return;
         }
@@ -232,12 +269,10 @@ namespace Babylon::Graphics
             throw std::runtime_error{"Unsupported format for screenshot"};
         }
 
-        const auto count = m_submittedScreenShotCallbacks.size();
+        const auto count = request.Callbacks.size();
         for (size_t i = 0; i < count; ++i)
         {
-            auto callback = std::move(m_submittedScreenShotCallbacks.front());
-            m_submittedScreenShotCallbacks.pop();
-            callback(i + 1 == count ? std::move(array) : array);
+            request.Callbacks[i](i + 1 == count ? std::move(array) : array);
         }
     }
 
