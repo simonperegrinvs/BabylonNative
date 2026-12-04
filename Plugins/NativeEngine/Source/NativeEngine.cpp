@@ -10,6 +10,7 @@
 #include "ImagePreparation.h"
 #include "StorageBufferCopier.h"
 #include "StorageBuffer.h"
+#include "StaticPack.h"
 
 #include <arcana/threading/task.h>
 #include <arcana/threading/task_schedulers.h>
@@ -929,41 +930,6 @@ namespace Babylon
             const auto array = value.As<Napi::TypedArray>();
             return {static_cast<const uint8_t*>(array.ArrayBuffer().Data()) + array.ByteOffset(), array.ByteLength()};
         }
-
-        // True when the bounds (see DrawList::BOUNDS) are outside one of six planes: the sphere first,
-        // then the box corner furthest along the plane. The products and sums are rounded one by one,
-        // in the order written, so the answer is the one the same expression gives in JavaScript.
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma fp_contract(off)
-#endif
-#if defined(__GNUC__) && !defined(__clang__)
-        __attribute__((optimize("fp-contract=off")))
-#endif
-        bool OutsidePlanes(const double* bounds, const double* planes)
-        {
-#if defined(__clang__)
-#pragma clang fp contract(off)
-#endif
-            const double radius = bounds[3];
-            if (radius < 0)
-            {
-                return false;
-            }
-            const double x = bounds[0], y = bounds[1], z = bounds[2];
-            for (size_t plane = 0; plane < 24; plane += 4)
-            {
-                const double nx = planes[plane], ny = planes[plane + 1], nz = planes[plane + 2], d = planes[plane + 3];
-                if (nx * x + ny * y + nz * z + d <= -radius ||
-                    nx * bounds[nx >= 0 ? 7 : 4] + ny * bounds[ny >= 0 ? 8 : 5] + nz * bounds[nz >= 0 ? 9 : 6] + d < 0)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-#if defined(_MSC_VER) && !defined(__clang__)
-#pragma fp_contract(on)
-#endif
     }
 
     void BABYLON_API NativeEngine::Initialize(Napi::Env env)
@@ -1232,6 +1198,11 @@ namespace Babylon
                 StaticValue("COMMAND_SETSCISSOR", Napi::FunctionPointer::Create(env, &NativeEngine::SetScissor)),
                 StaticValue("COMMAND_COPYTEXTURE", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTexture)),
                 StaticValue("COMMAND_DRAWLIST", Napi::FunctionPointer::Create(env, &NativeEngine::ExecuteDrawList)),
+                StaticValue("COMMAND_SETSTATICKEYS", Napi::FunctionPointer::Create(env, &NativeEngine::SetStaticKeys)),
+                StaticValue("COMMAND_SETSTATICSELECTION", Napi::FunctionPointer::Create(env, &NativeEngine::SetStaticSelection)),
+                StaticValue("COMMAND_SETSTATICAREAS", Napi::FunctionPointer::Create(env, &NativeEngine::SetStaticAreas)),
+                StaticValue("COMMAND_DRAWSTATIC", Napi::FunctionPointer::Create(env, &NativeEngine::DrawStatic)),
+                StaticValue("COMMAND_DELETESTATICWORLD", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteStaticWorld)),
                 StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
                 StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
@@ -1298,6 +1269,7 @@ namespace Babylon
                 InstanceMethod("setImagePreparation", &NativeEngine::SetImagePreparation),
                 InstanceMethod("getImagePreparationCounts", &NativeEngine::GetImagePreparationCounts),
                 InstanceMethod("createDrawList", &NativeEngine::CreateDrawList),
+                InstanceMethod("createStaticWorld", &NativeEngine::CreateStaticWorld),
                 InstanceMethod("updateDrawList", &NativeEngine::UpdateDrawList),
 
                 InstanceMethod("populateFrameStats", &NativeEngine::PopulateFrameStats),
@@ -4430,13 +4402,177 @@ void main() {
         }
         for (size_t index = 0; index < list->Entries.size(); ++index)
         {
-            if (mode == DrawListMode::Planes && OutsidePlanes(list->Bounds.data() + index * DrawList::BOUNDS, planes.data()))
+            if (mode == DrawListMode::Planes && StaticPack::OutsidePlanes(list->Bounds.data() + index * DrawList::BOUNDS, planes.data()))
             {
                 ++m_statistics.DrawListEntriesOutside;
                 continue;
             }
             run(list->Entries[index]);
         }
+    }
+
+    // createStaticWorld(pack): a static world from the bytes of a pack (StaticPack.h), given as any typed
+    // array. Throws when they are not a whole pack of this version.
+    Napi::Value NativeEngine::CreateStaticWorld(const Napi::CallbackInfo& info)
+    {
+        StaticWorld* world{};
+        try
+        {
+            world = new StaticWorld{m_deviceContext, TypedArrayBytes(info[0])};
+        }
+        catch (const std::exception& exception)
+        {
+            throw Napi::Error::New(info.Env(), exception.what());
+        }
+        return Napi::Pointer<StaticWorld>::Create(info.Env(), world, Napi::NapiPointerDeleter(world));
+    }
+
+    // Stream layout: StaticWorld*, a Uint32Array holding one key per entry.
+    void NativeEngine::SetStaticKeys(NativeDataStream::Reader& data)
+    {
+        StaticWorld* world = data.ReadPointer<StaticWorld>();
+        const gsl::span<uint32_t> keys = data.ReadUint32Array();
+        const StaticPack::Choice::Refusal refusal = world->GetChoice().SetKeys(keys.data(), keys.size());
+        if (refusal != StaticPack::Choice::Refusal::None)
+        {
+            throw std::runtime_error{std::string{"setStaticKeys: "} + StaticPack::Describe(refusal)};
+        }
+    }
+
+    // Stream layout: StaticWorld*, the selection's id (from 1), a Uint32Array of its entries (none removes it).
+    void NativeEngine::SetStaticSelection(NativeDataStream::Reader& data)
+    {
+        StaticWorld* world = data.ReadPointer<StaticWorld>();
+        const uint32_t id = data.ReadUint32();
+        const gsl::span<uint32_t> entries = data.ReadUint32Array();
+        const StaticPack::Choice::Refusal refusal = world->GetChoice().SetSelection(id, entries.data(), entries.size());
+        if (refusal != StaticPack::Choice::Refusal::None)
+        {
+            throw std::runtime_error{std::string{"setStaticSelection: "} + StaticPack::Describe(refusal)};
+        }
+    }
+
+    // Stream layout: StaticWorld*, a Uint32Array with one flag per group, nonzero when the group is shown.
+    void NativeEngine::SetStaticAreas(NativeDataStream::Reader& data)
+    {
+        StaticWorld* world = data.ReadPointer<StaticWorld>();
+        const gsl::span<uint32_t> shown = data.ReadUint32Array();
+        world->GetChoice().SetShown(shown.data(), shown.size());
+    }
+
+    // Stream layout: StaticWorld*, fill mode, key, selection, then a Uint32Array holding no words (no planes)
+    // or 48 words (24 doubles: each plane's normal and distance).
+    //
+    // Draws the entries of `key` in `selection` (StaticPack::Choice::Collect) in place of the stand-in draw
+    // that bound the program, uniforms, state and textures: each entry is one draw through DrawInternal, with
+    // the world's streams, indices and instances, so the entries form a run like any draws (see DrawRun).
+    // A draw whose program reads what the world cannot give is refused whole and counted (StaticRefusal).
+    void NativeEngine::DrawStatic(NativeDataStream::Reader& data)
+    {
+        StaticWorld* world = data.ReadPointer<StaticWorld>();
+        const uint32_t fillMode = data.ReadUint32();
+        const uint32_t key = data.ReadUint32();
+        const uint32_t selection = data.ReadUint32();
+        const gsl::span<uint32_t> words = data.ReadUint32Array();
+        std::array<double, 24> planes{};
+        if (!words.empty())
+        {
+            if (words.size_bytes() != sizeof(planes))
+            {
+                throw std::runtime_error{"A static draw's planes are 24 doubles"};
+            }
+            std::memcpy(planes.data(), words.data(), sizeof(planes));
+        }
+
+        ++m_statistics.StaticDraws;
+        StaticPack::Binding binding{};
+        const uint32_t refusal = BindStatic(*world, fillMode, binding);
+        if (refusal != static_cast<uint32_t>(StaticRefusal::None))
+        {
+            ++m_statistics.StaticRefused;
+            m_statistics.LastStaticRefusal = refusal;
+            return;
+        }
+
+        const StaticPack::Choice::Counts counts =
+            world->GetChoice().Collect(key, selection, words.empty() ? nullptr : planes.data(), m_staticDrawn);
+        m_statistics.StaticEntriesHidden += counts.Hidden;
+        m_statistics.StaticEntriesOutside += counts.Outside;
+        if (m_staticDrawn.empty())
+        {
+            return;
+        }
+
+        const bgfx::VertexBufferHandle instances = world->Instances(binding);
+        const auto instanceDataLayout = GetInstanceDataLayout();
+        for (const uint32_t index : m_staticDrawn)
+        {
+            bgfx::Encoder* encoder = GetDrawEncoder();
+            // As in DrawIndexedImpl: a pending reset and the bindings of a run this draw does not go on with
+            // leave the encoder before the entry binds its buffers.
+            if (!DrawRunContinues(encoder, GetBoundFrameBuffer()))
+            {
+                EndDrawRun();
+            }
+            if (!world->Bind(encoder, index, binding, instances))
+            {
+                ++m_statistics.StaticEntriesRefused;
+                continue;
+            }
+            DrawInternal(encoder, fillMode, instanceDataLayout);
+            ++m_statistics.StaticEntries;
+            m_statistics.StaticInstances += world->EntryAt(index).InstanceCount;
+        }
+    }
+
+    // Stream layout: StaticWorld*.
+    void NativeEngine::DeleteStaticWorld(NativeDataStream::Reader& data)
+    {
+        data.ReadPointer<StaticWorld>()->Dispose();
+    }
+
+    uint32_t NativeEngine::BindStatic(const StaticWorld& world, uint32_t fillMode, StaticPack::Binding& binding) const
+    {
+        if (!world.Usable())
+        {
+            return static_cast<uint32_t>(StaticRefusal::World);
+        }
+        if (fillMode != static_cast<uint32_t>(PrimitiveModeExpansion::Mode::TriangleFill))
+        {
+            return static_cast<uint32_t>(StaticRefusal::FillMode);
+        }
+        if (m_currentProgram == nullptr)
+        {
+            return static_cast<uint32_t>(StaticRefusal::Program);
+        }
+        const auto& builtIns = m_currentProgram->BuiltInInstanceDataSlots();
+        if (m_boundVertexArray != nullptr)
+        {
+            // DrawInternal would route a generic instance attribute to the stand-in's instance buffer.
+            for (const auto& [location, instance] : m_boundVertexArray->GetInstances())
+            {
+                if (builtIns.count(location) == 0)
+                {
+                    return static_cast<uint32_t>(StaticRefusal::InstanceAttribute);
+                }
+            }
+        }
+        // A program's attribute location is the bgfx attribute its vertex buffers bind (VertexArray.cpp).
+        constexpr std::array<uint32_t, StaticPack::StreamCount> streamLocations{
+            bgfx::Attrib::Position,
+            bgfx::Attrib::Normal,
+            bgfx::Attrib::Tangent,
+            bgfx::Attrib::TexCoord0,
+            bgfx::Attrib::TexCoord1,
+            bgfx::Attrib::Color0,
+        };
+        const StaticPack::Binding::Refusal refusal =
+            StaticPack::Bind(m_currentProgram->VertexAttributeLocations(), builtIns, streamLocations, binding);
+        if (refusal != StaticPack::Binding::Refusal::None)
+        {
+            return static_cast<uint32_t>(StaticRefusal::Binding) + static_cast<uint32_t>(refusal);
+        }
+        return static_cast<uint32_t>(StaticRefusal::None);
     }
 
     void NativeEngine::PopulateFrameStats(const Napi::CallbackInfo& info)
@@ -4456,6 +4592,14 @@ void main() {
         jsStatsObject.Set("drawLists", static_cast<double>(m_statistics.DrawLists));
         jsStatsObject.Set("drawListEntries", static_cast<double>(m_statistics.DrawListEntries));
         jsStatsObject.Set("drawListEntriesOutside", static_cast<double>(m_statistics.DrawListEntriesOutside));
+        jsStatsObject.Set("staticDraws", static_cast<double>(m_statistics.StaticDraws));
+        jsStatsObject.Set("staticRefused", static_cast<double>(m_statistics.StaticRefused));
+        jsStatsObject.Set("staticRefusal", static_cast<double>(m_statistics.LastStaticRefusal));
+        jsStatsObject.Set("staticEntries", static_cast<double>(m_statistics.StaticEntries));
+        jsStatsObject.Set("staticEntriesHidden", static_cast<double>(m_statistics.StaticEntriesHidden));
+        jsStatsObject.Set("staticEntriesOutside", static_cast<double>(m_statistics.StaticEntriesOutside));
+        jsStatsObject.Set("staticEntriesRefused", static_cast<double>(m_statistics.StaticEntriesRefused));
+        jsStatsObject.Set("staticInstances", static_cast<double>(m_statistics.StaticInstances));
     }
 
     void NativeEngine::BeginFrame(const Napi::CallbackInfo&)

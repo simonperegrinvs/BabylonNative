@@ -1,0 +1,77 @@
+#pragma once
+
+#include "StaticPack.h"
+
+#include <bgfx/bgfx.h>
+#include <gsl/gsl>
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <vector>
+
+namespace Babylon
+{
+    namespace Graphics
+    {
+        class DeviceContext;
+    }
+
+    // The GPU side of a static pack (StaticPack.h): one vertex buffer per stream and one index buffer per index
+    // width, each holding every geometry one after another, and the instances' world matrices. The script makes
+    // one world per map. A draw keeps the program, uniforms, state and textures a stand-in mesh bound, and
+    // submits the entries of that stand-in's key with these buffers.
+    class StaticWorld final
+    {
+    public:
+        // Throws when the bytes are not a whole pack of this version.
+        StaticWorld(Graphics::DeviceContext& deviceContext, gsl::span<const uint8_t> bytes);
+        ~StaticWorld();
+
+        StaticWorld(const StaticWorld&) = delete;
+        StaticWorld& operator=(const StaticWorld&) = delete;
+
+        void Dispose();
+        // False once disposed, or after the device that made the buffers was lost.
+        bool Usable() const;
+
+        StaticPack::Choice& GetChoice() { return m_choice; }
+        const StaticPack::Entry& EntryAt(uint32_t index) const { return m_entries[index]; }
+
+        // The instance buffer whose slots hold the world rows `binding` reads there, made on first use.
+        bgfx::VertexBufferHandle Instances(const StaticPack::Binding& binding);
+        // Binds entry `index`'s streams (those `binding` reads, from stream 0), indices and instances. Binds
+        // nothing and returns false when the entry's geometry lacks one of the streams.
+        bool Bind(bgfx::Encoder* encoder, uint32_t index, const StaticPack::Binding& binding, bgfx::VertexBufferHandle instances) const;
+
+    private:
+        // Where a geometry sits in the shared buffers.
+        struct Placement
+        {
+            std::array<uint32_t, StaticPack::StreamCount> FirstVertex{};
+            uint32_t VertexCount{};
+            uint32_t FirstIndex{};
+            uint32_t IndexCount{};
+            bool Wide{};
+            uint32_t StreamMask{};
+        };
+
+        void Destroy();
+
+        Graphics::DeviceContext& m_deviceContext;
+        const uintptr_t m_deviceID{};
+
+        std::vector<StaticPack::Entry> m_entries;
+        StaticPack::Choice m_choice{m_entries};
+        std::vector<Placement> m_placements;
+        std::vector<float> m_instances;
+        uint32_t m_instanceCount{};
+
+        std::array<bgfx::VertexBufferHandle, StaticPack::StreamCount> m_streams{};
+        bgfx::IndexBufferHandle m_indices16{bgfx::kInvalidHandle};
+        bgfx::IndexBufferHandle m_indices32{bgfx::kInvalidHandle};
+        std::map<uint32_t, bgfx::VertexBufferHandle> m_instanceBuffers;
+
+        bool m_disposed{};
+    };
+}

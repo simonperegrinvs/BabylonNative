@@ -4,6 +4,7 @@
 #include "PerFrameValue.h"
 #include "Program.h"
 #include "ShaderProvider.h"
+#include "StaticWorld.h"
 #include "VertexArray.h"
 
 #include <Babylon/JsRuntime.h>
@@ -170,6 +171,19 @@ namespace Babylon
         Napi::Value CreateDrawList(const Napi::CallbackInfo& info);
         void UpdateDrawList(const Napi::CallbackInfo& info);
         void ExecuteDrawList(NativeDataStream::Reader& data);
+        // A static world (StaticWorld.h): createStaticWorld makes one from a pack; COMMAND_SETSTATICKEYS,
+        // COMMAND_SETSTATICSELECTION and COMMAND_SETSTATICAREAS choose what its draws submit;
+        // COMMAND_DRAWSTATIC draws a key's entries in place of the stand-in draw that bound the program;
+        // COMMAND_DELETESTATICWORLD frees its buffers.
+        Napi::Value CreateStaticWorld(const Napi::CallbackInfo& info);
+        void SetStaticKeys(NativeDataStream::Reader& data);
+        void SetStaticSelection(NativeDataStream::Reader& data);
+        void SetStaticAreas(NativeDataStream::Reader& data);
+        void DrawStatic(NativeDataStream::Reader& data);
+        void DeleteStaticWorld(NativeDataStream::Reader& data);
+        // Why a static draw cannot be made with what is bound (StaticRefusal), with the program's binding
+        // when it can.
+        uint32_t BindStatic(const StaticWorld& world, uint32_t fillMode, StaticPack::Binding& binding) const;
         // Decodes and executes commands until the reader has no more.
         void RunCommands(NativeDataStream::Reader& reader);
         void PopulateFrameStats(const Napi::CallbackInfo& info);
@@ -359,6 +373,20 @@ namespace Babylon
         };
         bool m_executingDrawList{};
 
+        // Why a static draw was refused whole: the world is disposed or its device lost, the fill mode is
+        // not triangles, no program is bound, the bound vertex array has an instance attribute that is not
+        // built in, or the program reads what the pack lacks (Binding plus StaticPack::Binding::Refusal).
+        enum class StaticRefusal : uint32_t
+        {
+            None = 0,
+            World = 1,
+            FillMode = 2,
+            Program = 3,
+            InstanceAttribute = 4,
+            Binding = 10,
+        };
+        std::vector<uint32_t> m_staticDrawn{};
+
         // What the engine has done since it was created; populateFrameStats reports the sums, and a
         // caller takes the difference of two readings.
         struct Statistics
@@ -373,6 +401,17 @@ namespace Babylon
             uint64_t DrawLists{};
             uint64_t DrawListEntries{};
             uint64_t DrawListEntriesOutside{};
+            // Static draw commands and those refused whole, with the last refusal (StaticRefusal); the
+            // entries they drew, left in hidden areas, left outside their planes, and refused for a stream
+            // their geometry lacks; and the instances drawn.
+            uint64_t StaticDraws{};
+            uint64_t StaticRefused{};
+            uint32_t LastStaticRefusal{};
+            uint64_t StaticEntries{};
+            uint64_t StaticEntriesHidden{};
+            uint64_t StaticEntriesOutside{};
+            uint64_t StaticEntriesRefused{};
+            uint64_t StaticInstances{};
             // Time spent decoding and executing command streams in submitCommands.
             std::chrono::steady_clock::duration CommandDecode{};
         };
