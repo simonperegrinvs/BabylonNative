@@ -10,7 +10,6 @@
 #include "ImagePreparation.h"
 #include "StorageBufferCopier.h"
 #include "StorageBuffer.h"
-#include "StaticPack.h"
 
 #include <arcana/threading/task.h>
 #include <arcana/threading/task_schedulers.h>
@@ -4402,7 +4401,7 @@ void main() {
         }
         for (size_t index = 0; index < list->Entries.size(); ++index)
         {
-            if (mode == DrawListMode::Planes && StaticPack::OutsidePlanes(list->Bounds.data() + index * DrawList::BOUNDS, planes.data()))
+            if (mode == DrawListMode::Planes && sf2_static_outside_planes(list->Bounds.data() + index * DrawList::BOUNDS, planes.data()))
             {
                 ++m_statistics.DrawListEntriesOutside;
                 continue;
@@ -4411,7 +4410,7 @@ void main() {
         }
     }
 
-    // createStaticWorld(pack): a static world from the bytes of a pack (StaticPack.h), given as any typed
+    // createStaticWorld(pack): a static world from the bytes of a pack (sf2_static.h), given as any typed
     // array. Throws when they are not a whole pack of this version.
     Napi::Value NativeEngine::CreateStaticWorld(const Napi::CallbackInfo& info)
     {
@@ -4432,10 +4431,10 @@ void main() {
     {
         StaticWorld* world = data.ReadPointer<StaticWorld>();
         const gsl::span<uint32_t> keys = data.ReadUint32Array();
-        const StaticPack::Choice::Refusal refusal = world->GetChoice().SetKeys(keys.data(), keys.size());
-        if (refusal != StaticPack::Choice::Refusal::None)
+        const uint32_t refusal = sf2_static_set_keys(world->Choice(), keys.data(), keys.size());
+        if (refusal != SF2_STATIC_CHOICE_NONE)
         {
-            throw std::runtime_error{std::string{"setStaticKeys: "} + StaticPack::Describe(refusal)};
+            throw std::runtime_error{std::string{"setStaticKeys: "} + sf2_static_describe_choice(refusal)};
         }
     }
 
@@ -4445,10 +4444,10 @@ void main() {
         StaticWorld* world = data.ReadPointer<StaticWorld>();
         const uint32_t id = data.ReadUint32();
         const gsl::span<uint32_t> entries = data.ReadUint32Array();
-        const StaticPack::Choice::Refusal refusal = world->GetChoice().SetSelection(id, entries.data(), entries.size());
-        if (refusal != StaticPack::Choice::Refusal::None)
+        const uint32_t refusal = sf2_static_set_selection(world->Choice(), id, entries.data(), entries.size());
+        if (refusal != SF2_STATIC_CHOICE_NONE)
         {
-            throw std::runtime_error{std::string{"setStaticSelection: "} + StaticPack::Describe(refusal)};
+            throw std::runtime_error{std::string{"setStaticSelection: "} + sf2_static_describe_choice(refusal)};
         }
     }
 
@@ -4457,13 +4456,13 @@ void main() {
     {
         StaticWorld* world = data.ReadPointer<StaticWorld>();
         const gsl::span<uint32_t> shown = data.ReadUint32Array();
-        world->GetChoice().SetShown(shown.data(), shown.size());
+        sf2_static_set_shown(world->Choice(), shown.data(), shown.size());
     }
 
     // Stream layout: StaticWorld*, fill mode, key, selection, then a Uint32Array holding no words (no planes)
     // or 48 words (24 doubles: each plane's normal and distance).
     //
-    // Draws the entries of `key` in `selection` (StaticPack::Choice::Collect) in place of the stand-in draw
+    // Draws the entries of `key` in `selection` (sf2_static_collect) in place of the stand-in draw
     // that bound the program, uniforms, state and textures: each entry is one draw through DrawInternal, with
     // the world's streams, indices and instances, so the entries form a run like any draws (see DrawRun).
     // A draw whose program reads what the world cannot give is refused whole and counted (StaticRefusal).
@@ -4485,7 +4484,7 @@ void main() {
         }
 
         ++m_statistics.StaticDraws;
-        StaticPack::Binding binding{};
+        Sf2StaticBinding binding{};
         const uint32_t refusal = BindStatic(*world, fillMode, binding);
         if (refusal != static_cast<uint32_t>(StaticRefusal::None))
         {
@@ -4494,18 +4493,24 @@ void main() {
             return;
         }
 
-        const StaticPack::Choice::Counts counts =
-            world->GetChoice().Collect(key, selection, words.empty() ? nullptr : planes.data(), m_staticDrawn);
-        m_statistics.StaticEntriesHidden += counts.Hidden;
-        m_statistics.StaticEntriesOutside += counts.Outside;
-        if (m_staticDrawn.empty())
+        // Room for every entry, so the crate writes all it draws.
+        if (m_staticDrawn.size() < world->EntryCount())
+        {
+            m_staticDrawn.resize(world->EntryCount());
+        }
+        Sf2StaticCounts counts{};
+        const size_t drawn = sf2_static_collect(world->Choice(), key, selection, words.empty() ? nullptr : planes.data(),
+            m_staticDrawn.data(), m_staticDrawn.size(), &counts);
+        m_statistics.StaticEntriesHidden += counts.hidden;
+        m_statistics.StaticEntriesOutside += counts.outside;
+        if (drawn == 0)
         {
             return;
         }
 
         const bgfx::VertexBufferHandle instances = world->Instances(binding);
         const auto instanceDataLayout = GetInstanceDataLayout();
-        for (const uint32_t index : m_staticDrawn)
+        for (const uint32_t index : gsl::make_span(m_staticDrawn.data(), drawn))
         {
             bgfx::Encoder* encoder = GetDrawEncoder();
             // As in DrawIndexedImpl: a pending reset and the bindings of a run this draw does not go on with
@@ -4521,7 +4526,7 @@ void main() {
             }
             DrawInternal(encoder, fillMode, instanceDataLayout);
             ++m_statistics.StaticEntries;
-            m_statistics.StaticInstances += world->EntryAt(index).InstanceCount;
+            m_statistics.StaticInstances += world->InstanceCountOf(index);
         }
     }
 
@@ -4531,7 +4536,7 @@ void main() {
         data.ReadPointer<StaticWorld>()->Dispose();
     }
 
-    uint32_t NativeEngine::BindStatic(const StaticWorld& world, uint32_t fillMode, StaticPack::Binding& binding) const
+    uint32_t NativeEngine::BindStatic(const StaticWorld& world, uint32_t fillMode, Sf2StaticBinding& binding)
     {
         if (!world.Usable())
         {
@@ -4558,7 +4563,7 @@ void main() {
             }
         }
         // A program's attribute location is the bgfx attribute its vertex buffers bind (VertexArray.cpp).
-        constexpr std::array<uint32_t, StaticPack::StreamCount> streamLocations{
+        constexpr std::array<uint32_t, SF2_STATIC_STREAM_COUNT> streamLocations{
             bgfx::Attrib::Position,
             bgfx::Attrib::Normal,
             bgfx::Attrib::Tangent,
@@ -4566,11 +4571,22 @@ void main() {
             bgfx::Attrib::TexCoord1,
             bgfx::Attrib::Color0,
         };
-        const StaticPack::Binding::Refusal refusal =
-            StaticPack::Bind(m_currentProgram->VertexAttributeLocations(), builtIns, streamLocations, binding);
-        if (refusal != StaticPack::Binding::Refusal::None)
+        // The program's attributes in name order (its map's), and its built-in slots, as the crate reads them.
+        m_staticAttributes.clear();
+        for (const auto& [name, location] : m_currentProgram->VertexAttributeLocations())
         {
-            return static_cast<uint32_t>(StaticRefusal::Binding) + static_cast<uint32_t>(refusal);
+            m_staticAttributes.push_back({name.data(), name.size(), location});
+        }
+        m_staticBuiltIns.clear();
+        for (const auto& [location, slot] : builtIns)
+        {
+            m_staticBuiltIns.push_back({location, slot});
+        }
+        const uint32_t refusal = sf2_static_bind(m_staticAttributes.data(), m_staticAttributes.size(),
+            m_staticBuiltIns.data(), m_staticBuiltIns.size(), streamLocations.data(), &binding);
+        if (refusal != SF2_STATIC_BINDING_NONE)
+        {
+            return static_cast<uint32_t>(StaticRefusal::Binding) + refusal;
         }
         return static_cast<uint32_t>(StaticRefusal::None);
     }

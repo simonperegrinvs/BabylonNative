@@ -183,7 +183,7 @@ namespace Babylon
         void DeleteStaticWorld(NativeDataStream::Reader& data);
         // Why a static draw cannot be made with what is bound (StaticRefusal), with the program's binding
         // when it can.
-        uint32_t BindStatic(const StaticWorld& world, uint32_t fillMode, StaticPack::Binding& binding) const;
+        uint32_t BindStatic(const StaticWorld& world, uint32_t fillMode, Sf2StaticBinding& binding);
         // Decodes and executes commands until the reader has no more.
         void RunCommands(NativeDataStream::Reader& reader);
         void PopulateFrameStats(const Napi::CallbackInfo& info);
@@ -375,7 +375,7 @@ namespace Babylon
 
         // Why a static draw was refused whole: the world is disposed or its device lost, the fill mode is
         // not triangles, no program is bound, the bound vertex array has an instance attribute that is not
-        // built in, or the program reads what the pack lacks (Binding plus StaticPack::Binding::Refusal).
+        // built in, or the program reads what the pack lacks (Binding plus SF2_STATIC_BINDING_*).
         enum class StaticRefusal : uint32_t
         {
             None = 0,
@@ -385,7 +385,10 @@ namespace Babylon
             InstanceAttribute = 4,
             Binding = 10,
         };
+        // Kept between static draws, so a draw allocates nothing once they have grown.
         std::vector<uint32_t> m_staticDrawn{};
+        std::vector<Sf2StaticAttribute> m_staticAttributes{};
+        std::vector<Sf2StaticBuiltIn> m_staticBuiltIns{};
 
         // What the engine has done since it was created; populateFrameStats reports the sums, and a
         // caller takes the difference of two readings.

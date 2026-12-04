@@ -12,7 +12,7 @@ namespace Babylon
     {
         // The bgfx attribute each stream is read as (Babylon Native's names: position, normal, tangent, uv, uv2,
         // color).
-        constexpr std::array<bgfx::Attrib::Enum, StaticPack::StreamCount> StreamAttributes{
+        constexpr std::array<bgfx::Attrib::Enum, SF2_STATIC_STREAM_COUNT> StreamAttributes{
             bgfx::Attrib::Position,
             bgfx::Attrib::Normal,
             bgfx::Attrib::Tangent,
@@ -21,7 +21,7 @@ namespace Babylon
             bgfx::Attrib::Color0,
         };
 
-        constexpr size_t InstanceFloats = StaticPack::InstanceBytes / sizeof(float);
+        constexpr size_t InstanceFloats = 16;
 
         uint32_t Bytes(uint64_t count, uint64_t size, const char* what)
         {
@@ -39,81 +39,94 @@ namespace Babylon
     {
         m_streams.fill(BGFX_INVALID_HANDLE);
 
-        StaticPack::View view;
-        const StaticPack::Result result = StaticPack::Parse(reinterpret_cast<const std::byte*>(bytes.data()), bytes.size(), view);
-        if (result.Code != StaticPack::Error::None)
+        Sf2StaticFailure failure{};
+        m_choice.reset(sf2_static_parse(bytes.data(), bytes.size(), &failure));
+        if (m_choice == nullptr)
         {
-            throw std::runtime_error{std::string{"createStaticWorld: "} + StaticPack::Describe(result.Code) + " (item " + std::to_string(result.Item) + ")"};
+            throw std::runtime_error{std::string{"createStaticWorld: "} + sf2_static_describe_error(failure.error) + " (item " + std::to_string(failure.item) + ")"};
         }
+        Sf2StaticWorld* world = m_choice.get();
 
-        // The choice reads the entries by reference, so they are set once, here.
-        m_entries = std::move(view.Entries);
-        m_instanceCount = view.InstanceCount;
+        // The crate checked every offset, count and index against the bytes, which stay alive until this returns.
+        const uint32_t entryCount = sf2_static_entry_count(world);
+        m_entries.reserve(entryCount);
+        for (uint32_t index = 0; index < entryCount; ++index)
+        {
+            Sf2StaticEntry entry{};
+            sf2_static_entry(world, index, &entry);
+            m_entries.push_back({entry.geometry, entry.first_instance, entry.instance_count});
+        }
+        m_instanceCount = sf2_static_instance_count(world);
         m_instances.resize(size_t{m_instanceCount} * InstanceFloats);
         if (!m_instances.empty())
         {
-            std::memcpy(m_instances.data(), view.Instances, m_instances.size() * sizeof(float));
+            std::memcpy(m_instances.data(), bytes.data() + sf2_static_instance_offset(world), m_instances.size() * sizeof(float));
         }
 
-        std::array<uint64_t, StaticPack::StreamCount> vertices{};
+        std::vector<Sf2StaticGeometry> geometries(sf2_static_geometry_count(world));
+        std::array<uint64_t, SF2_STATIC_STREAM_COUNT> vertices{};
         uint64_t narrowIndices = 0;
         uint64_t wideIndices = 0;
-        m_placements.reserve(view.Geometries.size());
-        for (const StaticPack::Geometry& geometry : view.Geometries)
+        m_placements.reserve(geometries.size());
+        for (uint32_t index = 0; index < geometries.size(); ++index)
         {
+            Sf2StaticGeometry& geometry = geometries[index];
+            sf2_static_geometry(world, index, &geometry);
             Placement placement{};
-            placement.VertexCount = geometry.VertexCount;
-            placement.IndexCount = geometry.IndexCount;
-            placement.Wide = geometry.WideIndices;
-            for (uint32_t stream = 0; stream < StaticPack::StreamCount; ++stream)
+            placement.VertexCount = geometry.vertex_count;
+            placement.IndexCount = geometry.index_count;
+            placement.Wide = geometry.wide_indices != 0;
+            placement.StreamMask = geometry.stream_mask;
+            for (uint32_t stream = 0; stream < SF2_STATIC_STREAM_COUNT; ++stream)
             {
-                if (geometry.Streams[stream] != nullptr)
+                if ((geometry.stream_mask & (1u << stream)) != 0)
                 {
                     placement.FirstVertex[stream] = static_cast<uint32_t>(vertices[stream]);
-                    placement.StreamMask |= 1u << stream;
-                    vertices[stream] += geometry.VertexCount;
-                    Bytes(vertices[stream], StaticPack::StreamComponents[stream] * sizeof(float), "vertices");
+                    vertices[stream] += geometry.vertex_count;
+                    Bytes(vertices[stream], sf2_static_stream_components(stream) * sizeof(float), "vertices");
                 }
             }
-            uint64_t& indices = geometry.WideIndices ? wideIndices : narrowIndices;
+            uint64_t& indices = placement.Wide ? wideIndices : narrowIndices;
             placement.FirstIndex = static_cast<uint32_t>(indices);
-            indices += geometry.IndexCount;
-            Bytes(indices, geometry.WideIndices ? sizeof(uint32_t) : sizeof(uint16_t), "indices");
+            indices += geometry.index_count;
+            Bytes(indices, placement.Wide ? sizeof(uint32_t) : sizeof(uint16_t), "indices");
             m_placements.push_back(placement);
         }
 
         // Nothing below throws: the sizes were checked above.
-        for (uint32_t stream = 0; stream < StaticPack::StreamCount; ++stream)
+        for (uint32_t stream = 0; stream < SF2_STATIC_STREAM_COUNT; ++stream)
         {
             if (vertices[stream] == 0)
             {
                 continue;
             }
-            const uint32_t stride = StaticPack::StreamComponents[stream] * sizeof(float);
+            const uint32_t components = sf2_static_stream_components(stream);
+            const uint32_t stride = components * sizeof(float);
             const bgfx::Memory* memory = bgfx::alloc(static_cast<uint32_t>(vertices[stream] * stride));
-            for (size_t index = 0; index < view.Geometries.size(); ++index)
+            for (size_t index = 0; index < geometries.size(); ++index)
             {
-                const StaticPack::Geometry& geometry = view.Geometries[index];
-                if (geometry.Streams[stream] != nullptr)
+                const Sf2StaticGeometry& geometry = geometries[index];
+                if ((geometry.stream_mask & (1u << stream)) != 0)
                 {
                     std::memcpy(memory->data + size_t{m_placements[index].FirstVertex[stream]} * stride,
-                        geometry.Streams[stream], size_t{geometry.VertexCount} * stride);
+                        bytes.data() + geometry.stream_offsets[stream], size_t{geometry.vertex_count} * stride);
                 }
             }
             bgfx::VertexLayout layout;
-            layout.begin().add(StreamAttributes[stream], static_cast<uint8_t>(StaticPack::StreamComponents[stream]), bgfx::AttribType::Float).end();
+            layout.begin().add(StreamAttributes[stream], static_cast<uint8_t>(components), bgfx::AttribType::Float).end();
             m_streams[stream] = bgfx::createVertexBuffer(memory, layout);
         }
 
         const auto indexBuffer = [&](bool wide, uint64_t count) {
             const uint32_t size = wide ? sizeof(uint32_t) : sizeof(uint16_t);
             const bgfx::Memory* memory = bgfx::alloc(static_cast<uint32_t>(count * size));
-            for (size_t index = 0; index < view.Geometries.size(); ++index)
+            for (size_t index = 0; index < geometries.size(); ++index)
             {
-                const StaticPack::Geometry& geometry = view.Geometries[index];
-                if (geometry.WideIndices == wide)
+                const Sf2StaticGeometry& geometry = geometries[index];
+                if ((geometry.wide_indices != 0) == wide)
                 {
-                    std::memcpy(memory->data + size_t{m_placements[index].FirstIndex} * size, geometry.Indices, size_t{geometry.IndexCount} * size);
+                    std::memcpy(memory->data + size_t{m_placements[index].FirstIndex} * size,
+                        bytes.data() + geometry.index_offset, size_t{geometry.index_count} * size);
                 }
             }
             return bgfx::createIndexBuffer(memory, wide ? BGFX_BUFFER_INDEX32 : BGFX_BUFFER_NONE);
@@ -175,9 +188,9 @@ namespace Babylon
         return !m_disposed && m_deviceID == m_deviceContext.GetDeviceId();
     }
 
-    bgfx::VertexBufferHandle StaticWorld::Instances(const StaticPack::Binding& binding)
+    bgfx::VertexBufferHandle StaticWorld::Instances(const Sf2StaticBinding& binding)
     {
-        const uint32_t key = binding.RowKey();
+        const uint32_t key = sf2_static_row_key(&binding);
         const auto found = m_instanceBuffers.find(key);
         if (found != m_instanceBuffers.end())
         {
@@ -188,7 +201,8 @@ namespace Babylon
             return BGFX_INVALID_HANDLE;
         }
         const bgfx::Memory* memory = bgfx::alloc(static_cast<uint32_t>(m_instances.size() * sizeof(float)));
-        StaticPack::PermuteRows(m_instances.data(), m_instanceCount, binding.RowAtSlot, reinterpret_cast<float*>(memory->data));
+        // The rows are a binding's, each below 4, so the permutation is made.
+        sf2_static_permute_rows(m_instances.data(), m_instanceCount, binding.row_at_slot, reinterpret_cast<float*>(memory->data));
         // bgfx reads an instance buffer by its stride alone; the attributes only give the 64 bytes.
         bgfx::VertexLayout layout;
         layout.begin()
@@ -202,20 +216,20 @@ namespace Babylon
         return handle;
     }
 
-    bool StaticWorld::Bind(bgfx::Encoder* encoder, uint32_t index, const StaticPack::Binding& binding, bgfx::VertexBufferHandle instances) const
+    bool StaticWorld::Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, bgfx::VertexBufferHandle instances) const
     {
-        const StaticPack::Entry& entry = m_entries[index];
+        const Entry& entry = m_entries[index];
         const Placement& placement = m_placements[entry.Geometry];
-        for (uint32_t used = 0; used < binding.StreamsUsed; ++used)
+        for (uint32_t used = 0; used < binding.streams_used; ++used)
         {
-            if ((placement.StreamMask & (1u << binding.Streams[used])) == 0)
+            if ((placement.StreamMask & (1u << binding.streams[used])) == 0)
             {
                 return false;
             }
         }
-        for (uint32_t used = 0; used < binding.StreamsUsed; ++used)
+        for (uint32_t used = 0; used < binding.streams_used; ++used)
         {
-            const StaticPack::Stream stream = binding.Streams[used];
+            const uint32_t stream = binding.streams[used];
             encoder->setVertexBuffer(static_cast<uint8_t>(used), m_streams[stream], placement.FirstVertex[stream], placement.VertexCount);
         }
         encoder->setIndexBuffer(placement.Wide ? m_indices32 : m_indices16, placement.FirstIndex, placement.IndexCount);

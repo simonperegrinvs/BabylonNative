@@ -21,8 +21,6 @@ set(SOURCES
     "Source/Program.h"
     "Source/ShaderProvider.h"
     "Source/ShaderProvider.cpp"
-    "Source/StaticPack.cpp"
-    "Source/StaticPack.h"
     "Source/StaticWorld.cpp"
     "Source/StaticWorld.h"
     "Source/StorageBuffer.cpp"
@@ -57,8 +55,15 @@ target_include_directories(NativeEngine
     PUBLIC "Include"
     PRIVATE "${BIMG_DIR}/3rdparty")
 
+# The static world's pack reader, its choice of entries and the cull (sf2_static.h) are the sf2-static crate, which
+# the host builds with cargo and names as the imported target sf2_static (sf2-ts, apps/babylon/rust/sf2-static).
+if(NOT TARGET sf2_static)
+    message(FATAL_ERROR "NativeEngine on sf2 needs the target sf2_static: the host's sf2-static crate")
+endif()
+
 target_link_libraries(NativeEngine
     PUBLIC napi
+    PRIVATE sf2_static
     PRIVATE arcana
     PRIVATE bgfx
     PRIVATE bimg
