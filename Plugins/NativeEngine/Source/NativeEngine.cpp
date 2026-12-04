@@ -1736,8 +1736,9 @@ void main() {
 
         arcana::make_task(arcana::threadpool_scheduler, *m_cancellationSource,
             [this, vertexSource = std::move(vertexSource), fragmentSource = std::move(fragmentSource), varyings = std::move(varyings), program, cancellationSource{m_cancellationSource}, asyncTaskScope{TrackAsyncTask()}]() {
-                // Skip touching graphics resources if teardown has already begun.
-                if (cancellationSource->cancelled())
+                // Skip touching graphics resources if teardown has already begun, and the compile of a program the
+                // script deleted while it waited (Initialize would leave such a program empty anyway).
+                if (cancellationSource->cancelled() || program->Disposed())
                 {
                     return;
                 }

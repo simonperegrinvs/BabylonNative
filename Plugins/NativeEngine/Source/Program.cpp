@@ -123,6 +123,24 @@ namespace Babylon
 
     void Program::Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
+        std::scoped_lock lock{m_lifetimeMutex};
+        if (!m_disposed)
+        {
+            InitializeGraphics(std::move(shaderInfo));
+        }
+    }
+
+    void Program::InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
+    {
+        std::scoped_lock lock{m_lifetimeMutex};
+        if (!m_disposed)
+        {
+            InitializeComputeShader(std::move(shaderInfo));
+        }
+    }
+
+    void Program::InitializeGraphics(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
+    {
         arcana::trace_region region{"Program::Initialize"};
 
         auto vertexShader = CreateShader(shaderInfo, shaderInfo->VertexBytes, "vertex");
@@ -175,7 +193,7 @@ namespace Babylon
         m_renderTargetTransformUniform = GetUniformInfo(Graphics::RENDER_TARGET_TRANSFORM_UNIFORM_NAME);
     }
 
-    void Program::InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
+    void Program::InitializeComputeShader(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
         arcana::trace_region region{"Program::InitializeCompute"};
 
@@ -187,7 +205,12 @@ namespace Babylon
 
     void Program::InitializeTransformFeedback(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo)
     {
-        InitializeCompute(shaderInfo);
+        std::scoped_lock lock{m_lifetimeMutex};
+        if (m_disposed)
+        {
+            return;
+        }
+        InitializeComputeShader(shaderInfo);
         m_vertexAttributeLocations = shaderInfo->VertexAttributeLocations;
         m_transformFeedbackParams = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_PARAMS_UNIFORM);
         m_transformFeedbackInputLayout = GetUniformInfo(Graphics::TRANSFORM_FEEDBACK_INPUT_LAYOUT_UNIFORM);
@@ -227,8 +250,16 @@ namespace Babylon
         return handle;
     }
 
+    bool Program::Disposed() const
+    {
+        std::scoped_lock lock{m_lifetimeMutex};
+        return m_disposed;
+    }
+
     void Program::Dispose()
     {
+        std::scoped_lock lock{m_lifetimeMutex};
+        m_disposed = true;
         const bool sameDevice = m_deviceID == m_deviceContext.GetDeviceId();
 
         if (bgfx::isValid(m_handle))

@@ -10,6 +10,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,10 @@ namespace Babylon
 
         ~Program();
 
+        // The Initialize functions fill the program from its compiled shaders. CreateProgramAsync runs them on a worker
+        // while the script's thread may Dispose the same program: Babylon.js deletes an effect's program as soon as the
+        // effect goes, compiled or not. Both take m_lifetimeMutex, and a program disposed first stays empty, so its
+        // compile makes no bgfx program. The getters below are for the script's thread after the compile reported.
         void Initialize(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
 
         void InitializeCompute(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
@@ -66,6 +71,8 @@ namespace Babylon
         uint32_t TransformFeedbackInputCount() const { return m_transformFeedbackInputCount; }
 
         void Dispose();
+        // True once Dispose ran; a worker skips the compile of such a program.
+        bool Disposed() const;
 
         // Sources are retained to lazily compile divisor-driven instanced variants.
         void SetSources(std::string vertexSource, std::string fragmentSource);
@@ -95,6 +102,11 @@ namespace Babylon
         const std::map<uint32_t, uint32_t>& BuiltInInstanceDataSlots() const { return m_builtInInstanceDataSlots; }
 
     private:
+        void InitializeGraphics(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
+        void InitializeComputeShader(std::shared_ptr<Graphics::BgfxShaderInfo> shaderInfo);
+
+        mutable std::mutex m_lifetimeMutex;
+        bool m_disposed{false};
         Graphics::DeviceContext& m_deviceContext;
         uintptr_t m_deviceID;
         bgfx::ProgramHandle m_handle;
