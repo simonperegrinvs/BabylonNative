@@ -1206,6 +1206,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::SetReplayEntry)),
                 StaticValue("COMMAND_DELETEREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteReplayEntry)),
                 StaticValue("COMMAND_DRAWREPLAY", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplay)),
+                StaticValue("COMMAND_SHAREREPLAYVALUES", Napi::FunctionPointer::Create(env, &NativeEngine::ShareReplayValues)),
                 StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
@@ -4427,7 +4428,8 @@ void main() {
         return Napi::Pointer<ReplayList>::Create(info.Env(), list, Napi::NapiPointerDeleter(list));
     }
 
-    // readReplayEntry(list, id, values): writes `values` (a Uint32Array, the words of the floats a draw sends) into the
+    // readReplayEntry(list, id, values): writes `values` (a Uint32Array, the words of the floats a draw sends) and the
+    // shared words into the
     // entry at once and answers a copy of its words. The entries change in stream order, so a caller sends the stream
     // first.
     Napi::Value NativeEngine::ReadReplayEntry(const Napi::CallbackInfo& info)
@@ -4461,7 +4463,7 @@ void main() {
     }
 
     // Stream layout: ReplayList*, the entry's id, a Uint32Array of its words, a Uint32Array of its patches
-    // (SF2_REPLAY_PATCH_WORDS words each: where a value starts in the words, and how many words it is).
+    // (SF2_REPLAY_PATCH_WORDS words each: where a value starts in the words, how many words it is, and its source).
     void NativeEngine::SetReplayEntry(NativeDataStream::Reader& data)
     {
         ReplayList* list = data.ReadPointer<ReplayList>();
@@ -4495,9 +4497,28 @@ void main() {
         }
     }
 
-    // Stream layout: ReplayList*, the entry's id, a Uint32Array of its values (the words of the floats, as many as its
-    // patches take). The list writes them into the entry's words, which then run in place of this command, through the
-    // same code as the stream's, with what is bound when it runs, as a draw list's entry does.
+    // Stream layout: ReplayList*, the first shared word, a Uint32Array of the words. The list keeps them for the
+    // entries whose patches read its shared words, from this command on.
+    void NativeEngine::ShareReplayValues(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        const uint32_t at = data.ReadUint32();
+        const gsl::span<uint32_t> words = data.ReadUint32Array();
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A recorded draw cannot change while one is drawn"};
+        }
+        const uint32_t refusal = sf2_replay_share(list->List, at, words.data(), words.size());
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw std::runtime_error{std::string{"shareReplayValues: "} + sf2_replay_describe(refusal)};
+        }
+    }
+
+    // Stream layout: ReplayList*, the entry's id, a Uint32Array of its own values (the words of the floats, as many as
+    // its own patches take, or none to keep the last). The list writes them and the shared words its other patches read
+    // into the entry's words, which then run in place of this command, through the same code as the stream's, with
+    // what is bound when it runs, as a draw list's entry does.
     void NativeEngine::DrawReplay(NativeDataStream::Reader& data)
     {
         ReplayList* list = data.ReadPointer<ReplayList>();

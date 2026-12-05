@@ -180,13 +180,16 @@ namespace Babylon
         Napi::Value CreateStaticWorld(const Napi::CallbackInfo& info);
         // Recorded draws the engine keeps (sf2_replay.h, the host's sf2-native crate): createReplayList makes a
         // list; COMMAND_SETREPLAYENTRY and COMMAND_DELETEREPLAYENTRY change an entry in stream order, so a draw
-        // already in the stream runs the entry it was written against; COMMAND_DRAWREPLAY writes a draw's values
-        // into its entry and runs the words in its place, as a draw list's entry runs; readReplayEntry writes
-        // values into an entry at once and answers its words (the script's verify, after it sends the stream).
+        // already in the stream runs the entry it was written against; COMMAND_SHAREREPLAYVALUES writes the list's
+        // shared words (values many entries read: the frame's view and lights), in stream order too;
+        // COMMAND_DRAWREPLAY writes a draw's own values and the shared ones into its entry and runs the words in its
+        // place, as a draw list's entry runs; readReplayEntry writes values into an entry at once and answers its
+        // words (the script's verify, after it sends the stream).
         Napi::Value CreateReplayList(const Napi::CallbackInfo& info);
         Napi::Value ReadReplayEntry(const Napi::CallbackInfo& info);
         void SetReplayEntry(NativeDataStream::Reader& data);
         void DeleteReplayEntry(NativeDataStream::Reader& data);
+        void ShareReplayValues(NativeDataStream::Reader& data);
         void DrawReplay(NativeDataStream::Reader& data);
         void SetStaticKeys(NativeDataStream::Reader& data);
         void SetStaticSelection(NativeDataStream::Reader& data);
