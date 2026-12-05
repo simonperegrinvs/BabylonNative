@@ -112,6 +112,9 @@ namespace Babylon
         void LoadTexture(const Napi::CallbackInfo& info);
         void CopyTexture(NativeDataStream::Reader& data);
         void CopyTextureRegion(NativeDataStream::Reader& data);
+        // COMMAND_UPDATEFLOATTEXTURES: whole float textures written in one command (a frame's bone textures), where
+        // loadRawTexture would take one call, a staging texture and a view each.
+        void UpdateFloatTextures(NativeDataStream::Reader& data);
         void InvalidateFrameBuffer(NativeDataStream::Reader& data);
         void LoadRawTexture(const Napi::CallbackInfo& info);
         void UpdateTextureData(const Napi::CallbackInfo& info);
@@ -407,6 +410,8 @@ namespace Babylon
             uint64_t TextureBinds{};
             // Recorded draws run (COMMAND_DRAWREPLAY).
             uint64_t ReplayDraws{};
+            // Textures written by COMMAND_UPDATEFLOATTEXTURES.
+            uint64_t FloatTextureUpdates{};
             // Static draw commands and those refused whole, with the last refusal (StaticRefusal); the
             // entries they drew, left in hidden areas, left outside their planes, and refused for a stream
             // their geometry lacks; and the instances drawn.

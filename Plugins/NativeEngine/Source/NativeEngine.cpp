@@ -1202,6 +1202,7 @@ namespace Babylon
                 StaticValue("COMMAND_DRAWSTATIC", Napi::FunctionPointer::Create(env, &NativeEngine::DrawStatic)),
                 StaticValue("COMMAND_DELETESTATICWORLD", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteStaticWorld)),
                 StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
+                StaticValue("COMMAND_UPDATEFLOATTEXTURES", Napi::FunctionPointer::Create(env, &NativeEngine::UpdateFloatTextures)),
                 StaticValue("COMMAND_SETREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::SetReplayEntry)),
                 StaticValue("COMMAND_DELETEREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteReplayEntry)),
                 StaticValue("COMMAND_DRAWREPLAY", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplay)),
@@ -2275,6 +2276,33 @@ void main() {
             srcRegion.init(textureSource->Handle());
             srcRegion.mip = mip;
             encoder->blit(blitView, dstRegion, srcRegion);
+        }
+    }
+
+    // Stream layout: how many textures, then for each a Graphics::Texture* and a Float32Array of its whole first level
+    // (width times height RGBA32F texels, rows in the order loadRawTexture takes them without invertY). bgfx writes a
+    // texture's data before the frame's first view, so every draw of the frame reads the new values: a texture is
+    // written at most once a frame, before anything of the frame reads it (the script's side keeps both).
+    void NativeEngine::UpdateFloatTextures(NativeDataStream::Reader& data)
+    {
+        const uint32_t count = data.ReadUint32();
+        for (uint32_t index = 0; index < count; ++index)
+        {
+            Graphics::Texture* texture = data.ReadPointer<Graphics::Texture>();
+            const gsl::span<float> floats = data.ReadFloat32Array();
+            if (texture == nullptr || !texture->IsValid() || texture->Format() != bgfx::TextureFormat::RGBA32F || texture->IsCube() ||
+                texture->Is3D() || texture->NumLayers() > 1)
+            {
+                throw std::runtime_error{"updateFloatTextures: a texture that is not one valid 2D RGBA32F layer"};
+            }
+            const size_t expected = static_cast<size_t>(texture->Width()) * texture->Height() * 4;
+            if (floats.size() != expected)
+            {
+                throw std::runtime_error{"updateFloatTextures: " + std::to_string(floats.size()) + " floats for a texture of " +
+                    std::to_string(expected)};
+            }
+            texture->Update2D(0, 0, 0, 0, texture->Width(), texture->Height(), bgfx::copy(floats.data(), static_cast<uint32_t>(floats.size_bytes())));
+            ++m_statistics.FloatTextureUpdates;
         }
     }
 
@@ -4615,6 +4643,7 @@ void main() {
         jsStatsObject.Set("uniformWrites", static_cast<double>(m_statistics.UniformWrites));
         jsStatsObject.Set("textureBinds", static_cast<double>(m_statistics.TextureBinds));
         jsStatsObject.Set("replayDraws", static_cast<double>(m_statistics.ReplayDraws));
+        jsStatsObject.Set("floatTextureUpdates", static_cast<double>(m_statistics.FloatTextureUpdates));
         jsStatsObject.Set("staticDraws", static_cast<double>(m_statistics.StaticDraws));
         jsStatsObject.Set("staticRefused", static_cast<double>(m_statistics.StaticRefused));
         jsStatsObject.Set("staticRefusal", static_cast<double>(m_statistics.LastStaticRefusal));
