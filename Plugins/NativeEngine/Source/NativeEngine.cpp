@@ -1207,6 +1207,7 @@ namespace Babylon
                 StaticValue("COMMAND_DELETEREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteReplayEntry)),
                 StaticValue("COMMAND_DRAWREPLAY", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplay)),
                 StaticValue("COMMAND_SHAREREPLAYVALUES", Napi::FunctionPointer::Create(env, &NativeEngine::ShareReplayValues)),
+                StaticValue("COMMAND_DRAWREPLAYS", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplays)),
                 StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
@@ -4535,10 +4536,42 @@ void main() {
         {
             throw std::runtime_error{std::string{"drawReplay: "} + sf2_replay_describe(refusal)};
         }
+        RunReplayWords(words, count);
+    }
 
+    // Stream layout: ReplayList*, a Uint32Array of draws, one after another: each its entry's id, how many own values
+    // it brings (none keeps the last), then those values (SF2_REPLAY_BATCH_HEAD_WORDS words before them). Each draw
+    // runs as a COMMAND_DRAWREPLAY of its own would, in the batch's order; a refused draw throws, the ones before it
+    // having run.
+    void NativeEngine::DrawReplays(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        const gsl::span<uint32_t> batch = data.ReadUint32Array();
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A recorded draw cannot run inside a draw list"};
+        }
+        size_t at = 0;
+        while (at < batch.size())
+        {
+            const uint32_t* words{};
+            size_t count{};
+            const uint32_t refusal = sf2_replay_patch_next(list->List, batch.data(), batch.size(), &at, &words, &count);
+            if (refusal != SF2_REPLAY_REFUSAL_NONE)
+            {
+                throw std::runtime_error{std::string{"drawReplays: "} + sf2_replay_describe(refusal)};
+            }
+            RunReplayWords(words, count);
+        }
+    }
+
+    // Runs an entry's patched words in place of the command that drew it, through the same code as the stream's, with
+    // what is bound when it runs, as a draw list's entry does.
+    void NativeEngine::RunReplayWords(const uint32_t* words, size_t count)
+    {
         m_executingDrawList = true;
         const auto done = gsl::finally([this] { m_executingDrawList = false; });
-        // The reader only reads; nothing changes the list while its words run (the commands that would refuse above).
+        // The reader only reads; nothing changes the list while its words run (the commands that would refuse change it).
         NativeDataStream::Reader reader{gsl::span<uint32_t>{const_cast<uint32_t*>(words), count}};
         RunCommands(reader);
         if (reader.Position() != count)

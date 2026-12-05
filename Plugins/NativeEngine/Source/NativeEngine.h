@@ -183,7 +183,8 @@ namespace Babylon
         // already in the stream runs the entry it was written against; COMMAND_SHAREREPLAYVALUES writes the list's
         // shared words (values many entries read: the frame's view and lights), in stream order too;
         // COMMAND_DRAWREPLAY writes a draw's own values and the shared ones into its entry and runs the words in its
-        // place, as a draw list's entry runs; readReplayEntry writes values into an entry at once and answers its
+        // place, as a draw list's entry runs; COMMAND_DRAWREPLAYS does so for a batch of draws, one after another, in
+        // one command (a frame's main pass); readReplayEntry writes values into an entry at once and answers its
         // words (the script's verify, after it sends the stream).
         Napi::Value CreateReplayList(const Napi::CallbackInfo& info);
         Napi::Value ReadReplayEntry(const Napi::CallbackInfo& info);
@@ -191,6 +192,8 @@ namespace Babylon
         void DeleteReplayEntry(NativeDataStream::Reader& data);
         void ShareReplayValues(NativeDataStream::Reader& data);
         void DrawReplay(NativeDataStream::Reader& data);
+        void DrawReplays(NativeDataStream::Reader& data);
+        void RunReplayWords(const uint32_t* words, size_t count);
         void SetStaticKeys(NativeDataStream::Reader& data);
         void SetStaticSelection(NativeDataStream::Reader& data);
         void SetStaticAreas(NativeDataStream::Reader& data);
