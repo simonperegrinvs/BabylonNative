@@ -1203,6 +1203,9 @@ namespace Babylon
                 StaticValue("COMMAND_DRAWSTATIC", Napi::FunctionPointer::Create(env, &NativeEngine::DrawStatic)),
                 StaticValue("COMMAND_DELETESTATICWORLD", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteStaticWorld)),
                 StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
+                StaticValue("COMMAND_SETREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::SetReplayEntry)),
+                StaticValue("COMMAND_DELETEREPLAYENTRY", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteReplayEntry)),
+                StaticValue("COMMAND_DRAWREPLAY", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplay)),
                 StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
@@ -1269,6 +1272,8 @@ namespace Babylon
                 InstanceMethod("getImagePreparationCounts", &NativeEngine::GetImagePreparationCounts),
                 InstanceMethod("createDrawList", &NativeEngine::CreateDrawList),
                 InstanceMethod("createStaticWorld", &NativeEngine::CreateStaticWorld),
+                InstanceMethod("createReplayList", &NativeEngine::CreateReplayList),
+                InstanceMethod("readReplayEntry", &NativeEngine::ReadReplayEntry),
                 InstanceMethod("updateDrawList", &NativeEngine::UpdateDrawList),
 
                 InstanceMethod("populateFrameStats", &NativeEngine::PopulateFrameStats),
@@ -4411,6 +4416,117 @@ void main() {
         }
     }
 
+    Napi::Value NativeEngine::CreateReplayList(const Napi::CallbackInfo& info)
+    {
+        ReplayList* list = new ReplayList{};
+        if (list->List == nullptr)
+        {
+            delete list;
+            throw Napi::Error::New(info.Env(), "createReplayList: no list");
+        }
+        return Napi::Pointer<ReplayList>::Create(info.Env(), list, Napi::NapiPointerDeleter(list));
+    }
+
+    // readReplayEntry(list, id, values): writes `values` (a Uint32Array, the words of the floats a draw sends) into the
+    // entry at once and answers a copy of its words. The entries change in stream order, so a caller sends the stream
+    // first.
+    Napi::Value NativeEngine::ReadReplayEntry(const Napi::CallbackInfo& info)
+    {
+        ReplayList& list = *info[0].As<Napi::Pointer<ReplayList>>().Get();
+        const uint32_t id = info[1].As<Napi::Number>().Uint32Value();
+        const auto valueBytes = TypedArrayBytes(info[2]);
+        if (valueBytes.size() % sizeof(uint32_t) != 0)
+        {
+            throw Napi::RangeError::New(info.Env(), "readReplayEntry: expected 32-bit values");
+        }
+        if (m_executingDrawList)
+        {
+            throw Napi::Error::New(info.Env(), "A recorded draw cannot change while one is drawn");
+        }
+        std::vector<uint32_t> values(valueBytes.size() / sizeof(uint32_t));
+        if (!values.empty())
+        {
+            std::memcpy(values.data(), valueBytes.data(), valueBytes.size());
+        }
+        const uint32_t* words{};
+        size_t count{};
+        const uint32_t refusal = sf2_replay_patch(list.List, id, values.data(), values.size(), &words, &count);
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw Napi::Error::New(info.Env(), std::string{"readReplayEntry: "} + sf2_replay_describe(refusal));
+        }
+        Napi::Uint32Array copy = Napi::Uint32Array::New(info.Env(), count);
+        std::memcpy(copy.Data(), words, count * sizeof(uint32_t));
+        return copy;
+    }
+
+    // Stream layout: ReplayList*, the entry's id, a Uint32Array of its words, a Uint32Array of its patches
+    // (SF2_REPLAY_PATCH_WORDS words each: where a value starts in the words, and how many words it is).
+    void NativeEngine::SetReplayEntry(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        const uint32_t id = data.ReadUint32();
+        const gsl::span<uint32_t> words = data.ReadUint32Array();
+        const gsl::span<uint32_t> table = data.ReadUint32Array();
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A recorded draw cannot change while one is drawn"};
+        }
+        const uint32_t refusal = sf2_replay_set(list->List, id, words.data(), words.size(), table.data(), table.size());
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw std::runtime_error{std::string{"setReplayEntry: "} + sf2_replay_describe(refusal)};
+        }
+    }
+
+    // Stream layout: ReplayList*, the entry's id.
+    void NativeEngine::DeleteReplayEntry(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        const uint32_t id = data.ReadUint32();
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A recorded draw cannot change while one is drawn"};
+        }
+        const uint32_t refusal = sf2_replay_remove(list->List, id);
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw std::runtime_error{std::string{"deleteReplayEntry: "} + sf2_replay_describe(refusal)};
+        }
+    }
+
+    // Stream layout: ReplayList*, the entry's id, a Uint32Array of its values (the words of the floats, as many as its
+    // patches take). The list writes them into the entry's words, which then run in place of this command, through the
+    // same code as the stream's, with what is bound when it runs, as a draw list's entry does.
+    void NativeEngine::DrawReplay(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        const uint32_t id = data.ReadUint32();
+        const gsl::span<uint32_t> values = data.ReadUint32Array();
+        if (m_executingDrawList)
+        {
+            throw std::runtime_error{"A recorded draw cannot run inside a draw list"};
+        }
+        const uint32_t* words{};
+        size_t count{};
+        const uint32_t refusal = sf2_replay_patch(list->List, id, values.data(), values.size(), &words, &count);
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw std::runtime_error{std::string{"drawReplay: "} + sf2_replay_describe(refusal)};
+        }
+
+        m_executingDrawList = true;
+        const auto done = gsl::finally([this] { m_executingDrawList = false; });
+        // The reader only reads; nothing changes the list while its words run (the commands that would refuse above).
+        NativeDataStream::Reader reader{gsl::span<uint32_t>{const_cast<uint32_t*>(words), count}};
+        RunCommands(reader);
+        if (reader.Position() != count)
+        {
+            throw std::runtime_error{"A recorded draw does not hold whole commands"};
+        }
+        ++m_statistics.ReplayDraws;
+    }
+
     // createStaticWorld(pack): a static world from the bytes of a pack (sf2_static.h), given as any typed
     // array. Throws when they are not a whole pack of this version.
     Napi::Value NativeEngine::CreateStaticWorld(const Napi::CallbackInfo& info)
@@ -4609,6 +4725,7 @@ void main() {
         jsStatsObject.Set("drawLists", static_cast<double>(m_statistics.DrawLists));
         jsStatsObject.Set("drawListEntries", static_cast<double>(m_statistics.DrawListEntries));
         jsStatsObject.Set("drawListEntriesOutside", static_cast<double>(m_statistics.DrawListEntriesOutside));
+        jsStatsObject.Set("replayDraws", static_cast<double>(m_statistics.ReplayDraws));
         jsStatsObject.Set("staticDraws", static_cast<double>(m_statistics.StaticDraws));
         jsStatsObject.Set("staticRefused", static_cast<double>(m_statistics.StaticRefused));
         jsStatsObject.Set("staticRefusal", static_cast<double>(m_statistics.LastStaticRefusal));

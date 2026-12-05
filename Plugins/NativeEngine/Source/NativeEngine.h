@@ -7,6 +7,8 @@
 #include "StaticWorld.h"
 #include "VertexArray.h"
 
+#include <sf2_replay.h>
+
 #include <Babylon/JsRuntime.h>
 #include <Babylon/JsRuntimeScheduler.h>
 
@@ -176,6 +178,16 @@ namespace Babylon
         // COMMAND_DRAWSTATIC draws a key's entries in place of the stand-in draw that bound the program;
         // COMMAND_DELETESTATICWORLD frees its buffers.
         Napi::Value CreateStaticWorld(const Napi::CallbackInfo& info);
+        // Recorded draws the engine keeps (sf2_replay.h, the host's sf2-native crate): createReplayList makes a
+        // list; COMMAND_SETREPLAYENTRY and COMMAND_DELETEREPLAYENTRY change an entry in stream order, so a draw
+        // already in the stream runs the entry it was written against; COMMAND_DRAWREPLAY writes a draw's values
+        // into its entry and runs the words in its place, as a draw list's entry runs; readReplayEntry writes
+        // values into an entry at once and answers its words (the script's verify, after it sends the stream).
+        Napi::Value CreateReplayList(const Napi::CallbackInfo& info);
+        Napi::Value ReadReplayEntry(const Napi::CallbackInfo& info);
+        void SetReplayEntry(NativeDataStream::Reader& data);
+        void DeleteReplayEntry(NativeDataStream::Reader& data);
+        void DrawReplay(NativeDataStream::Reader& data);
         void SetStaticKeys(NativeDataStream::Reader& data);
         void SetStaticSelection(NativeDataStream::Reader& data);
         void SetStaticAreas(NativeDataStream::Reader& data);
@@ -373,6 +385,23 @@ namespace Babylon
         };
         bool m_executingDrawList{};
 
+        // A list of recorded draws (sf2_replay.h), freed with the script's object that names it.
+        struct ReplayList
+        {
+            ReplayList()
+                : List{sf2_replay_create()}
+            {
+            }
+            ~ReplayList()
+            {
+                sf2_replay_free(List);
+            }
+            ReplayList(const ReplayList&) = delete;
+            ReplayList& operator=(const ReplayList&) = delete;
+
+            Sf2ReplayList* List;
+        };
+
         // Why a static draw was refused whole: the world is disposed or its device lost, the fill mode is
         // not triangles, no program is bound, the bound vertex array has an instance attribute that is not
         // built in, or the program reads what the pack lacks (Binding plus SF2_STATIC_BINDING_*).
@@ -404,6 +433,8 @@ namespace Babylon
             uint64_t DrawLists{};
             uint64_t DrawListEntries{};
             uint64_t DrawListEntriesOutside{};
+            // Recorded draws run (COMMAND_DRAWREPLAY).
+            uint64_t ReplayDraws{};
             // Static draw commands and those refused whole, with the last refusal (StaticRefusal); the
             // entries they drew, left in hidden areas, left outside their planes, and refused for a stream
             // their geometry lacks; and the instances drawn.
