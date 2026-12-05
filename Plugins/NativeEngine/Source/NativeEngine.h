@@ -170,9 +170,6 @@ namespace Babylon
         void SetImagePreparation(const Napi::CallbackInfo& info);
         Napi::Value GetImagePreparationCounts(const Napi::CallbackInfo& info);
         void SetFrameBufferName(const Napi::CallbackInfo& info);
-        Napi::Value CreateDrawList(const Napi::CallbackInfo& info);
-        void UpdateDrawList(const Napi::CallbackInfo& info);
-        void ExecuteDrawList(NativeDataStream::Reader& data);
         // A static world (StaticWorld.h): createStaticWorld makes one from a pack; COMMAND_SETSTATICKEYS,
         // COMMAND_SETSTATICSELECTION and COMMAND_SETSTATICAREAS choose what its draws submit;
         // COMMAND_DRAWSTATIC draws a key's entries in place of the stand-in draw that bound the program;
@@ -183,7 +180,7 @@ namespace Babylon
         // already in the stream runs the entry it was written against; COMMAND_SHAREREPLAYVALUES writes the list's
         // shared words (values many entries read: the frame's view and lights), in stream order too;
         // COMMAND_DRAWREPLAY writes a draw's own values and the shared ones into its entry and runs the words in its
-        // place, as a draw list's entry runs; COMMAND_DRAWREPLAYS does so for a batch of draws, one after another, in
+        // place, through the stream's own code; COMMAND_DRAWREPLAYS does so for a batch of draws, one after another, in
         // one command (a frame's main pass); readReplayEntry writes values into an entry at once and answers its
         // words (the script's verify, after it sends the stream).
         Napi::Value CreateReplayList(const Napi::CallbackInfo& info);
@@ -359,37 +356,10 @@ namespace Babylon
         // is not a draw of the run uses the encoder, and when submitCommands returns.
         void EndDrawRun();
 
-        // A draw list (createDrawList, updateDrawList, COMMAND_DRAWLIST): command words kept on this
-        // side, in entries of whole commands. The command executes the entries it selects as if their
-        // words stood in the stream in its place, so they draw through the same code, with the program,
-        // state and textures bound when it runs, and form a run like any draws (see DrawRun).
-        //
-        // The words hold the same native handles the stream does. Deleting what a handle names is a
-        // command too: the list's owner takes the entry out with updateDrawList before it writes one.
-        struct DrawList
-        {
-            struct Entry
-            {
-                uint32_t Offset{};
-                uint32_t Length{};
-            };
-            // Numbers of an entry's bounds: its sphere (x, y, z, radius; a negative radius: always
-            // drawn), then the least and the greatest corner of its world-axis box.
-            static constexpr size_t BOUNDS = 10;
-
-            std::vector<uint32_t> Words{};
-            std::vector<Entry> Entries{};
-            std::vector<double> Bounds{};
-        };
-        // How COMMAND_DRAWLIST selects entries: all of them; those an array of indices names, in its
-        // order; or those whose bounds six planes do not put outside (24 doubles: normal and distance).
-        enum class DrawListMode : uint32_t
-        {
-            All = 0,
-            Indices = 1,
-            Planes = 2,
-        };
-        bool m_executingDrawList{};
+        // True while a recorded draw's words run (COMMAND_DRAWREPLAY, COMMAND_DRAWREPLAYS): they run through the stream's
+        // own code, with the program, state and textures bound when they run, and form a run like any draws (see
+        // DrawRun). Nothing may change a replay list then, and a recorded draw cannot hold another.
+        bool m_runningRecordedDraw{};
 
         // A list of recorded draws (sf2_replay.h), freed with the script's object that names it.
         struct ReplayList
@@ -435,10 +405,6 @@ namespace Babylon
             // Uniforms sent with draws, and draws that set their texture bindings.
             uint64_t UniformWrites{};
             uint64_t TextureBinds{};
-            // Draw list commands executed, the entries they ran and the entries their planes left out.
-            uint64_t DrawLists{};
-            uint64_t DrawListEntries{};
-            uint64_t DrawListEntriesOutside{};
             // Recorded draws run (COMMAND_DRAWREPLAY).
             uint64_t ReplayDraws{};
             // Static draw commands and those refused whole, with the last refusal (StaticRefusal); the

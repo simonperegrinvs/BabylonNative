@@ -46,7 +46,7 @@ namespace Babylon
             Reader(const Reader&) = delete;
             Reader operator=(const Reader&) = delete;
 
-            // A reader of words kept outside the stream (a draw list's). Reset moves it to other words.
+            // A reader of words kept outside the stream (a recorded draw's). Reset moves it to other words.
             explicit Reader(gsl::span<uint32_t> buffer)
                 : m_buffer{buffer}
                 , m_scopeGuard{std::function<void()>{[] {}}}
