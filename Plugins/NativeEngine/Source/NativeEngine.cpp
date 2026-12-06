@@ -11,6 +11,10 @@
 #include "StorageBufferCopier.h"
 #include "StorageBuffer.h"
 
+#ifdef SHADER_CACHE
+#include <Babylon/Plugins/ShaderCache.h>
+#endif
+
 #include <arcana/threading/task.h>
 #include <arcana/threading/task_schedulers.h>
 #include <arcana/macros.h>
@@ -53,6 +57,8 @@ namespace bgfx
 #ifdef BABYLON_NATIVE_NATIVEENGINE_TEST_HOOKS
 #include <atomic>
 #include <chrono>
+#include <istream>
+#include <streambuf>
 #include <thread>
 #endif
 namespace Babylon
@@ -1235,6 +1241,12 @@ namespace Babylon
 
                 InstanceMethod("createProgram", &NativeEngine::CreateProgram),
                 InstanceMethod("createProgramAsync", &NativeEngine::CreateProgramAsync),
+                InstanceMethod("loadStagedShaders", &NativeEngine::LoadStagedShaders),
+                InstanceMethod("hasStagedShader", &NativeEngine::HasStagedShader),
+                InstanceMethod("stagedShaderTexts", &NativeEngine::StagedShaderTexts),
+                InstanceMethod("createProgramStaged", &NativeEngine::CreateProgramStaged),
+                InstanceMethod("createProgramStagedAsync", &NativeEngine::CreateProgramStagedAsync),
+                InstanceMethod("getShaderCompiles", &NativeEngine::GetShaderCompiles),
                 InstanceMethod("getUniforms", &NativeEngine::GetUniforms),
                 InstanceMethod("getAttributes", &NativeEngine::GetAttributes),
 
@@ -1699,11 +1711,19 @@ void main() {
 
     Napi::Value NativeEngine::CreateProgram(const Napi::CallbackInfo& info)
     {
-        const std::string vertexSource = info[0].As<Napi::String>().Utf8Value();
-        const std::string fragmentSource = info[1].As<Napi::String>().Utf8Value();
-        const std::vector<std::string> varyings = ReadTransformFeedbackVaryings(info, 2);
+        return MakeProgram(info.Env(), info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value(), ReadTransformFeedbackVaryings(info, 2));
+    }
+
+    Napi::Value NativeEngine::CreateProgramAsync(const Napi::CallbackInfo& info)
+    {
+        return MakeProgramAsync(info.Env(), info[0].As<Napi::String>().Utf8Value(), info[1].As<Napi::String>().Utf8Value(),
+            ReadTransformFeedbackVaryings(info, 4), info[2].As<Napi::Function>(), info[3].As<Napi::Function>());
+    }
+
+    Napi::Value NativeEngine::MakeProgram(Napi::Env env, const std::string& vertexSource, const std::string& fragmentSource, const std::vector<std::string>& varyings)
+    {
         Program* program = new Program{m_deviceContext};
-        Napi::Value jsProgram = Napi::Pointer<Program>::Create(info.Env(), program, Napi::NapiPointerDeleter(program));
+        Napi::Value jsProgram = Napi::Pointer<Program>::Create(env, program, Napi::NapiPointerDeleter(program));
         try
         {
             if (!varyings.empty())
@@ -1718,21 +1738,16 @@ void main() {
         }
         catch (const std::exception& ex)
         {
-            throw Napi::Error::New(info.Env(), ex.what());
+            throw Napi::Error::New(env, ex.what());
         }
         return jsProgram;
     }
 
-    Napi::Value NativeEngine::CreateProgramAsync(const Napi::CallbackInfo& info)
+    Napi::Value NativeEngine::MakeProgramAsync(Napi::Env env, std::string vertexSource, std::string fragmentSource, std::vector<std::string> varyings,
+        const Napi::Function& onSuccess, const Napi::Function& onError)
     {
-        std::string vertexSource = info[0].As<Napi::String>().Utf8Value();
-        std::string fragmentSource = info[1].As<Napi::String>().Utf8Value();
-        const Napi::Function onSuccess = info[2].As<Napi::Function>();
-        const Napi::Function onError = info[3].As<Napi::Function>();
-        std::vector<std::string> varyings = ReadTransformFeedbackVaryings(info, 4);
-
         Program* program = new Program{m_deviceContext};
-        Napi::Value jsProgram = Napi::Pointer<Program>::Create(info.Env(), program, Napi::NapiPointerDeleter(program));
+        Napi::Value jsProgram = Napi::Pointer<Program>::Create(env, program, Napi::NapiPointerDeleter(program));
 
         if (varyings.empty())
         {
@@ -1768,6 +1783,105 @@ void main() {
             });
 
         return jsProgram;
+    }
+
+    namespace
+    {
+        // Lets std::istream read bytes the caller keeps alive.
+        class ReadOnlyBytes : public std::streambuf
+        {
+        public:
+            explicit ReadOnlyBytes(gsl::span<const uint8_t> bytes)
+            {
+                char* begin = reinterpret_cast<char*>(const_cast<uint8_t*>(bytes.data()));
+                setg(begin, begin, begin + bytes.size());
+            }
+        };
+    }
+
+    // loadStagedShaders(texts: Uint8Array, programs: Uint8Array) -> how many programs the cache loaded. The text pack is
+    // copied; the programs are loaded into the ShaderCache plugin, which this enables, and which every later program of
+    // the process looks in first. Throws when either does not read; the engine is then as it was.
+    Napi::Value NativeEngine::LoadStagedShaders(const Napi::CallbackInfo& info)
+    {
+        const auto texts = TypedArrayBytes(info[0]);
+        const auto programs = TypedArrayBytes(info[1]);
+        uint32_t error{};
+        std::unique_ptr<Sf2ShaderPack, decltype(&sf2_shaders_free)> pack{sf2_shaders_open(texts.data(), texts.size(), &error), &sf2_shaders_free};
+        if (!pack)
+        {
+            throw Napi::Error::New(info.Env(), std::string{"loadStagedShaders: the text pack: "} + sf2_shaders_describe_error(error));
+        }
+#ifdef SHADER_CACHE
+        uint32_t loaded{};
+        try
+        {
+            Plugins::ShaderCache::Enable();
+            ReadOnlyBytes buffer{programs};
+            std::istream stream{&buffer};
+            loaded = Plugins::ShaderCache::Load(stream);
+        }
+        catch (const std::exception& ex)
+        {
+            throw Napi::Error::New(info.Env(), std::string{"loadStagedShaders: the programs: "} + ex.what());
+        }
+        m_stagedShaders = std::move(pack);
+        return Napi::Number::New(info.Env(), loaded);
+#else
+        throw Napi::Error::New(info.Env(), "loadStagedShaders: this build has no shader cache");
+#endif
+    }
+
+    bool NativeEngine::FindStagedShader(const Napi::Value& key, Sf2ShaderTexts& texts) const
+    {
+        const std::string name = key.As<Napi::String>().Utf8Value();
+        return m_stagedShaders && sf2_shaders_find(m_stagedShaders.get(), name.data(), name.size(), &texts);
+    }
+
+    Napi::Value NativeEngine::HasStagedShader(const Napi::CallbackInfo& info)
+    {
+        Sf2ShaderTexts texts{};
+        return Napi::Boolean::New(info.Env(), FindStagedShader(info[0], texts));
+    }
+
+    // stagedShaderTexts(key) -> { vertex, fragment }, or undefined where the pack lacks the key.
+    Napi::Value NativeEngine::StagedShaderTexts(const Napi::CallbackInfo& info)
+    {
+        Sf2ShaderTexts texts{};
+        if (!FindStagedShader(info[0], texts))
+        {
+            return info.Env().Undefined();
+        }
+        Napi::Object result = Napi::Object::New(info.Env());
+        result.Set("vertex", Napi::String::New(info.Env(), texts.vertex, texts.vertex_length));
+        result.Set("fragment", Napi::String::New(info.Env(), texts.fragment, texts.fragment_length));
+        return result;
+    }
+
+    Napi::Value NativeEngine::CreateProgramStaged(const Napi::CallbackInfo& info)
+    {
+        Sf2ShaderTexts texts{};
+        if (!FindStagedShader(info[0], texts))
+        {
+            throw Napi::Error::New(info.Env(), "createProgramStaged: no staged shader has this key");
+        }
+        return MakeProgram(info.Env(), std::string{texts.vertex, texts.vertex_length}, std::string{texts.fragment, texts.fragment_length}, {});
+    }
+
+    Napi::Value NativeEngine::CreateProgramStagedAsync(const Napi::CallbackInfo& info)
+    {
+        Sf2ShaderTexts texts{};
+        if (!FindStagedShader(info[0], texts))
+        {
+            throw Napi::Error::New(info.Env(), "createProgramStagedAsync: no staged shader has this key");
+        }
+        return MakeProgramAsync(info.Env(), std::string{texts.vertex, texts.vertex_length}, std::string{texts.fragment, texts.fragment_length}, {},
+            info[1].As<Napi::Function>(), info[2].As<Napi::Function>());
+    }
+
+    Napi::Value NativeEngine::GetShaderCompiles(const Napi::CallbackInfo& info)
+    {
+        return Napi::Number::New(info.Env(), m_shaderProvider.Compiles());
     }
 
     Napi::Value NativeEngine::GetUniforms(const Napi::CallbackInfo& info)

@@ -8,6 +8,7 @@
 #include "VertexArray.h"
 
 #include <sf2_replay.h>
+#include <sf2_shaders.h>
 
 #include <Babylon/JsRuntime.h>
 #include <Babylon/JsRuntimeScheduler.h>
@@ -78,6 +79,22 @@ namespace Babylon
         void ReadTransformFeedbackBuffer(const Napi::CallbackInfo& info);
         Napi::Value CreateProgram(const Napi::CallbackInfo& info);
         Napi::Value CreateProgramAsync(const Napi::CallbackInfo& info);
+        // Shaders made at stage time (sf2_shaders.h, the host's sf2-native crate): loadStagedShaders opens a text pack
+        // and loads its compiled programs into the ShaderCache plugin; createProgramStaged and createProgramStagedAsync
+        // make an effect's program from the pack's texts found by its key, as createProgram and createProgramAsync make
+        // one from texts the script sends, so the cache finds it and nothing compiles; hasStagedShader and
+        // stagedShaderTexts answer the script's lookups and its verify; getShaderCompiles counts the programs this
+        // engine compiled.
+        Napi::Value LoadStagedShaders(const Napi::CallbackInfo& info);
+        Napi::Value HasStagedShader(const Napi::CallbackInfo& info);
+        Napi::Value StagedShaderTexts(const Napi::CallbackInfo& info);
+        Napi::Value CreateProgramStaged(const Napi::CallbackInfo& info);
+        Napi::Value CreateProgramStagedAsync(const Napi::CallbackInfo& info);
+        Napi::Value GetShaderCompiles(const Napi::CallbackInfo& info);
+        Napi::Value MakeProgram(Napi::Env env, const std::string& vertexSource, const std::string& fragmentSource, const std::vector<std::string>& varyings);
+        Napi::Value MakeProgramAsync(Napi::Env env, std::string vertexSource, std::string fragmentSource, std::vector<std::string> varyings,
+            const Napi::Function& onSuccess, const Napi::Function& onError);
+        bool FindStagedShader(const Napi::Value& key, Sf2ShaderTexts& texts) const;
         Napi::Value GetUniforms(const Napi::CallbackInfo& info);
         Napi::Value GetAttributes(const Napi::CallbackInfo& info);
         void SetProgram(NativeDataStream::Reader& data);
@@ -265,6 +282,7 @@ namespace Babylon
         std::shared_ptr<void> TrackAsyncTask();
 
         ShaderProvider m_shaderProvider{};
+        std::unique_ptr<Sf2ShaderPack, decltype(&sf2_shaders_free)> m_stagedShaders{nullptr, &sf2_shaders_free};
 
         Program* m_currentProgram{nullptr};
 

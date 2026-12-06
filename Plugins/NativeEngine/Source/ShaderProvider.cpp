@@ -47,6 +47,7 @@ namespace Babylon
 
 #ifdef SHADER_COMPILER
         CheckShaderCompilerAssumptions();
+        m_compiles.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef SHADER_CACHE
         if (Plugins::ShaderCache::IsEnabled())
@@ -66,6 +67,7 @@ namespace Babylon
     {
 #ifdef SHADER_COMPILER
         CheckShaderCompilerAssumptions();
+        m_compiles.fetch_add(1, std::memory_order_relaxed);
         return std::make_shared<Graphics::BgfxShaderInfo>(m_shaderCompiler.CompileCompute(computeSource));
 #else
         throw std::runtime_error{"Shader compiler is not available"};
@@ -87,6 +89,7 @@ namespace Babylon
 
 #ifdef SHADER_COMPILER
         CheckShaderCompilerAssumptions();
+        m_compiles.fetch_add(1, std::memory_order_relaxed);
 
 #ifdef SHADER_CACHE
         if (Plugins::ShaderCache::IsEnabled())
