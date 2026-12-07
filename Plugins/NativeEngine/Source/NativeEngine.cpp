@@ -1215,6 +1215,8 @@ namespace Babylon
                 StaticValue("COMMAND_DRAWREPLAY", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplay)),
                 StaticValue("COMMAND_SHAREREPLAYVALUES", Napi::FunctionPointer::Create(env, &NativeEngine::ShareReplayValues)),
                 StaticValue("COMMAND_DRAWREPLAYS", Napi::FunctionPointer::Create(env, &NativeEngine::DrawReplays)),
+                StaticValue("COMMAND_SHAREREPLAYBLOCK", Napi::FunctionPointer::Create(env, &NativeEngine::ShareReplayBlock)),
+                StaticValue("COMMAND_ATTACHREPLAYBLOCK", Napi::FunctionPointer::Create(env, &NativeEngine::AttachReplayBlock)),
                 StaticValue("COMMAND_INVALIDATEFRAMEBUFFER", Napi::FunctionPointer::Create(env, &NativeEngine::InvalidateFrameBuffer)),
 
                 InstanceValue("supportsPrimitiveModeExpansion", Napi::Boolean::From(env, true)),
@@ -1287,6 +1289,7 @@ namespace Babylon
                 InstanceMethod("getImagePreparationCounts", &NativeEngine::GetImagePreparationCounts),
                 InstanceMethod("createStaticWorld", &NativeEngine::CreateStaticWorld),
                 InstanceMethod("createReplayList", &NativeEngine::CreateReplayList),
+                InstanceMethod("createReplayBlock", &NativeEngine::CreateReplayBlock),
                 InstanceMethod("readReplayEntry", &NativeEngine::ReadReplayEntry),
 
                 InstanceMethod("populateFrameStats", &NativeEngine::PopulateFrameStats),
@@ -4410,6 +4413,17 @@ void main() {
         return Napi::Pointer<ReplayList>::Create(info.Env(), list, Napi::NapiPointerDeleter(list));
     }
 
+    Napi::Value NativeEngine::CreateReplayBlock(const Napi::CallbackInfo& info)
+    {
+        ReplayBlockHandle* handle = new ReplayBlockHandle{};
+        if (handle->Block->Block == nullptr)
+        {
+            delete handle;
+            throw Napi::Error::New(info.Env(), "createReplayBlock: no block");
+        }
+        return Napi::Pointer<ReplayBlockHandle>::Create(info.Env(), handle, Napi::NapiPointerDeleter(handle));
+    }
+
     // readReplayEntry(list, id, values): writes `values` (a Uint32Array, the words of the floats a draw sends) and the
     // shared words into the
     // entry at once and answers a copy of its words. The entries change in stream order, so a caller sends the stream
@@ -4434,7 +4448,7 @@ void main() {
         }
         const uint32_t* words{};
         size_t count{};
-        const uint32_t refusal = sf2_replay_patch(list.List, id, values.data(), values.size(), &words, &count);
+        const uint32_t refusal = sf2_replay_patch_block(list.List, list.ReadBlock(), id, values.data(), values.size(), &words, &count);
         if (refusal != SF2_REPLAY_REFUSAL_NONE)
         {
             throw Napi::Error::New(info.Env(), std::string{"readReplayEntry: "} + sf2_replay_describe(refusal));
@@ -4497,6 +4511,37 @@ void main() {
         }
     }
 
+    // Stream layout: ReplayBlockHandle*, the first word, a Uint32Array of the words. Every list given the block reads
+    // them from this command on.
+    void NativeEngine::ShareReplayBlock(NativeDataStream::Reader& data)
+    {
+        ReplayBlockHandle* handle = data.ReadPointer<ReplayBlockHandle>();
+        const uint32_t at = data.ReadUint32();
+        const gsl::span<uint32_t> words = data.ReadUint32Array();
+        if (m_runningRecordedDraw)
+        {
+            throw std::runtime_error{"A recorded draw cannot change while one is drawn"};
+        }
+        const uint32_t refusal = sf2_replay_block_share(handle->Block->Block, at, words.data(), words.size());
+        if (refusal != SF2_REPLAY_REFUSAL_NONE)
+        {
+            throw std::runtime_error{std::string{"shareReplayBlock: "} + sf2_replay_describe(refusal)};
+        }
+    }
+
+    // Stream layout: ReplayList*, ReplayBlockHandle*. The list's draws read the block from this command on; the list
+    // holds it as long as it lives.
+    void NativeEngine::AttachReplayBlock(NativeDataStream::Reader& data)
+    {
+        ReplayList* list = data.ReadPointer<ReplayList>();
+        ReplayBlockHandle* handle = data.ReadPointer<ReplayBlockHandle>();
+        if (m_runningRecordedDraw)
+        {
+            throw std::runtime_error{"A recorded draw cannot change while one is drawn"};
+        }
+        list->Block = handle->Block;
+    }
+
     // Stream layout: ReplayList*, the entry's id, a Uint32Array of its own values (the words of the floats, as many as
     // its own patches take, or none to keep the last). The list writes them and the shared words its other patches read
     // into the entry's words, which then run in place of this command, through the same code as the stream's, with
@@ -4512,7 +4557,7 @@ void main() {
         }
         const uint32_t* words{};
         size_t count{};
-        const uint32_t refusal = sf2_replay_patch(list->List, id, values.data(), values.size(), &words, &count);
+        const uint32_t refusal = sf2_replay_patch_block(list->List, list->ReadBlock(), id, values.data(), values.size(), &words, &count);
         if (refusal != SF2_REPLAY_REFUSAL_NONE)
         {
             throw std::runtime_error{std::string{"drawReplay: "} + sf2_replay_describe(refusal)};
@@ -4537,7 +4582,7 @@ void main() {
         {
             const uint32_t* words{};
             size_t count{};
-            const uint32_t refusal = sf2_replay_patch_next(list->List, batch.data(), batch.size(), &at, &words, &count);
+            const uint32_t refusal = sf2_replay_patch_next_block(list->List, list->ReadBlock(), batch.data(), batch.size(), &at, &words, &count);
             if (refusal != SF2_REPLAY_REFUSAL_NONE)
             {
                 throw std::runtime_error{std::string{"drawReplays: "} + sf2_replay_describe(refusal)};

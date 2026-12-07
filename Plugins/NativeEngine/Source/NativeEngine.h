@@ -202,12 +202,17 @@ namespace Babylon
         // COMMAND_DRAWREPLAY writes a draw's own values and the shared ones into its entry and runs the words in its
         // place, through the stream's own code; COMMAND_DRAWREPLAYS does so for a batch of draws, one after another, in
         // one command (a frame's main pass); readReplayEntry writes values into an entry at once and answers its
-        // words (the script's verify, after it sends the stream).
+        // words (the script's verify, after it sends the stream). createReplayBlock makes a block, words several lists
+        // read (the cast meshes' worlds); COMMAND_SHAREREPLAYBLOCK writes into it and COMMAND_ATTACHREPLAYBLOCK gives
+        // it to a list, whose draws then read it, both in stream order.
         Napi::Value CreateReplayList(const Napi::CallbackInfo& info);
+        Napi::Value CreateReplayBlock(const Napi::CallbackInfo& info);
         Napi::Value ReadReplayEntry(const Napi::CallbackInfo& info);
         void SetReplayEntry(NativeDataStream::Reader& data);
         void DeleteReplayEntry(NativeDataStream::Reader& data);
         void ShareReplayValues(NativeDataStream::Reader& data);
+        void ShareReplayBlock(NativeDataStream::Reader& data);
+        void AttachReplayBlock(NativeDataStream::Reader& data);
         void DrawReplay(NativeDataStream::Reader& data);
         void DrawReplays(NativeDataStream::Reader& data);
         void RunReplayWords(const uint32_t* words, size_t count);
@@ -384,7 +389,32 @@ namespace Babylon
         // DrawRun). Nothing may change a replay list then, and a recorded draw cannot hold another.
         bool m_runningRecordedDraw{};
 
-        // A list of recorded draws (sf2_replay.h), freed with the script's object that names it.
+        // Words several replay lists read (sf2_replay.h), freed when neither the script's object that names it nor a
+        // list it was given to holds it.
+        struct ReplayBlock
+        {
+            ReplayBlock()
+                : Block{sf2_replay_block_create()}
+            {
+            }
+            ~ReplayBlock()
+            {
+                sf2_replay_block_free(Block);
+            }
+            ReplayBlock(const ReplayBlock&) = delete;
+            ReplayBlock& operator=(const ReplayBlock&) = delete;
+
+            Sf2ReplayBlock* Block;
+        };
+
+        // What the script's object of a block holds.
+        struct ReplayBlockHandle
+        {
+            std::shared_ptr<ReplayBlock> Block{std::make_shared<ReplayBlock>()};
+        };
+
+        // A list of recorded draws (sf2_replay.h), freed with the script's object that names it, and the block its draws
+        // read, if it was given one.
         struct ReplayList
         {
             ReplayList()
@@ -398,7 +428,14 @@ namespace Babylon
             ReplayList(const ReplayList&) = delete;
             ReplayList& operator=(const ReplayList&) = delete;
 
+            // The block the draws read, or null.
+            const Sf2ReplayBlock* ReadBlock() const
+            {
+                return Block ? Block->Block : nullptr;
+            }
+
             Sf2ReplayList* List;
+            std::shared_ptr<ReplayBlock> Block;
         };
 
         // Why a static draw was refused whole: the world is disposed or its device lost, the fill mode is
