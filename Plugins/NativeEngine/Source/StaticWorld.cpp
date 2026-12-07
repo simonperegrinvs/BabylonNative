@@ -216,10 +216,9 @@ namespace Babylon
         return handle;
     }
 
-    bool StaticWorld::Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, bgfx::VertexBufferHandle instances) const
+    bool StaticWorld::Reads(uint32_t index, const Sf2StaticBinding& binding) const
     {
-        const Entry& entry = m_entries[index];
-        const Placement& placement = m_placements[entry.Geometry];
+        const Placement& placement = m_placements[m_entries[index].Geometry];
         for (uint32_t used = 0; used < binding.streams_used; ++used)
         {
             if ((placement.StreamMask & (1u << binding.streams[used])) == 0)
@@ -227,13 +226,40 @@ namespace Babylon
                 return false;
             }
         }
+        return true;
+    }
+
+    void StaticWorld::BindGeometry(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding) const
+    {
+        const Placement& placement = m_placements[m_entries[index].Geometry];
         for (uint32_t used = 0; used < binding.streams_used; ++used)
         {
             const uint32_t stream = binding.streams[used];
             encoder->setVertexBuffer(static_cast<uint8_t>(used), m_streams[stream], placement.FirstVertex[stream], placement.VertexCount);
         }
         encoder->setIndexBuffer(placement.Wide ? m_indices32 : m_indices16, placement.FirstIndex, placement.IndexCount);
+    }
+
+    bool StaticWorld::Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, bgfx::VertexBufferHandle instances) const
+    {
+        if (!Reads(index, binding))
+        {
+            return false;
+        }
+        BindGeometry(encoder, index, binding);
+        const Entry& entry = m_entries[index];
         encoder->setInstanceDataBuffer(instances, entry.FirstInstance, entry.InstanceCount);
+        return true;
+    }
+
+    bool StaticWorld::Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, const bgfx::InstanceDataBuffer& gathered) const
+    {
+        if (!Reads(index, binding))
+        {
+            return false;
+        }
+        BindGeometry(encoder, index, binding);
+        encoder->setInstanceDataBuffer(&gathered, 0, gathered.num);
         return true;
     }
 }

@@ -42,12 +42,19 @@ namespace Babylon
         Sf2StaticWorld* Choice() const { return m_choice.get(); }
         uint32_t EntryCount() const { return static_cast<uint32_t>(m_entries.size()); }
         uint32_t InstanceCountOf(uint32_t index) const { return m_entries[index].InstanceCount; }
+        // Every instance's world matrix (16 floats each, pack order), for sf2_static_gather_rows.
+        const float* InstanceMatrices() const { return m_instances.data(); }
+        uint32_t InstanceCount() const { return m_instanceCount; }
 
         // The instance buffer whose slots hold the world rows `binding` reads there, made on first use.
         bgfx::VertexBufferHandle Instances(const Sf2StaticBinding& binding);
+        // Whether entry `index`'s geometry has every stream `binding` reads.
+        bool Reads(uint32_t index, const Sf2StaticBinding& binding) const;
         // Binds entry `index`'s streams (those `binding` reads, from stream 0), indices and instances. Binds
         // nothing and returns false when the entry's geometry lacks one of the streams.
         bool Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, bgfx::VertexBufferHandle instances) const;
+        // The same with some of its instances, gathered in a transient buffer (sf2_static_gather_rows).
+        bool Bind(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding, const bgfx::InstanceDataBuffer& gathered) const;
 
     private:
         // Where a geometry sits in the shared buffers.
@@ -75,6 +82,8 @@ namespace Babylon
         };
 
         void Destroy();
+        // Binds entry `index`'s streams and indices once Reads holds.
+        void BindGeometry(bgfx::Encoder* encoder, uint32_t index, const Sf2StaticBinding& binding) const;
 
         Graphics::DeviceContext& m_deviceContext;
         const uintptr_t m_deviceID{};

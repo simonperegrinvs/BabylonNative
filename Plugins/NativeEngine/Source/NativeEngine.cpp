@@ -1206,6 +1206,7 @@ namespace Babylon
                 StaticValue("COMMAND_SETSTATICSELECTION", Napi::FunctionPointer::Create(env, &NativeEngine::SetStaticSelection)),
                 StaticValue("COMMAND_SETSTATICAREAS", Napi::FunctionPointer::Create(env, &NativeEngine::SetStaticAreas)),
                 StaticValue("COMMAND_DRAWSTATIC", Napi::FunctionPointer::Create(env, &NativeEngine::DrawStatic)),
+                StaticValue("COMMAND_DRAWSTATICINSTANCES", Napi::FunctionPointer::Create(env, &NativeEngine::DrawStaticInstances)),
                 StaticValue("COMMAND_DELETESTATICWORLD", Napi::FunctionPointer::Create(env, &NativeEngine::DeleteStaticWorld)),
                 StaticValue("COMMAND_COPYTEXTUREREGION", Napi::FunctionPointer::Create(env, &NativeEngine::CopyTextureRegion)),
                 StaticValue("COMMAND_UPDATEFLOATTEXTURES", Napi::FunctionPointer::Create(env, &NativeEngine::UpdateFloatTextures)),
@@ -4619,6 +4620,22 @@ void main() {
     // A draw whose program reads what the world cannot give is refused whole and counted (StaticRefusal).
     void NativeEngine::DrawStatic(NativeDataStream::Reader& data)
     {
+        DrawStaticEntries(data, false);
+    }
+
+    // Stream layout: as COMMAND_DRAWSTATIC.
+    //
+    // COMMAND_DRAWSTATIC, and when the planes are an orthographic view's, each entry also leaves out the
+    // instances whose world box lies outside them, widened by a share of the view (sf2_static_widen_planes,
+    // sf2_static_cull_instances): an entry with some left out draws the rest, in pack order, from a transient
+    // instance buffer. The same triangles reach the same pixels in the same order, so the picture is the same.
+    void NativeEngine::DrawStaticInstances(NativeDataStream::Reader& data)
+    {
+        DrawStaticEntries(data, true);
+    }
+
+    void NativeEngine::DrawStaticEntries(NativeDataStream::Reader& data, bool cullInstances)
+    {
         StaticWorld* world = data.ReadPointer<StaticWorld>();
         const uint32_t fillMode = data.ReadUint32();
         const uint32_t key = data.ReadUint32();
@@ -4659,10 +4676,38 @@ void main() {
             return;
         }
 
+        std::array<double, 24> wide{};
+        const bool byInstance = cullInstances && !words.empty() && sf2_static_widen_planes(planes.data(), wide.data());
+        constexpr uint16_t InstanceBytes = 64;
         const bgfx::VertexBufferHandle instances = world->Instances(binding);
         const auto instanceDataLayout = GetInstanceDataLayout();
         for (const uint32_t index : gsl::make_span(m_staticDrawn.data(), drawn))
         {
+            if (!world->Reads(index, binding))
+            {
+                ++m_statistics.StaticEntriesRefused;
+                continue;
+            }
+            const uint32_t count = world->InstanceCountOf(index);
+            uint32_t kept = count;
+            if (byInstance && count > 1)
+            {
+                if (m_staticKept.size() < count)
+                {
+                    m_staticKept.resize(count);
+                }
+                Sf2StaticInstanceCounts culled{};
+                kept = static_cast<uint32_t>(sf2_static_cull_instances(world->Choice(), index, wide.data(),
+                    m_staticKept.data(), m_staticKept.size(), &culled));
+                m_statistics.StaticInstancesCulled += culled.culled;
+            }
+            // An entry with every instance outside is counted as drawn: the entries' counts are the choice's.
+            if (kept == 0)
+            {
+                ++m_statistics.StaticEntries;
+                continue;
+            }
+
             bgfx::Encoder* encoder = GetDrawEncoder();
             // As in DrawIndexedImpl: a pending reset and the bindings of a run this draw does not go on with
             // leave the encoder before the entry binds its buffers.
@@ -4670,14 +4715,36 @@ void main() {
             {
                 EndDrawRun();
             }
-            if (!world->Bind(encoder, index, binding, instances))
+            bgfx::InstanceDataBuffer gathered{};
+            bool some = kept < count;
+            if (some)
             {
-                ++m_statistics.StaticEntriesRefused;
-                continue;
+                // The frame's transient buffer holds what every draw gathers; a short one draws the entry whole.
+                if (bgfx::getAvailInstanceDataBuffer(kept, InstanceBytes) == kept)
+                {
+                    bgfx::allocInstanceDataBuffer(&gathered, kept, InstanceBytes);
+                }
+                some = gathered.num == kept && sf2_static_gather_rows(world->InstanceMatrices(), world->InstanceCount(),
+                    m_staticKept.data(), kept, binding.row_at_slot, reinterpret_cast<float*>(gathered.data));
+                if (!some)
+                {
+                    ++m_statistics.StaticInstanceFallbacks;
+                    m_statistics.StaticInstancesCulled -= count - kept;
+                    kept = count;
+                }
+            }
+            if (some)
+            {
+                world->Bind(encoder, index, binding, gathered);
+                ++m_statistics.StaticInstanceGathers;
+            }
+            else
+            {
+                world->Bind(encoder, index, binding, instances);
             }
             DrawInternal(encoder, fillMode, instanceDataLayout);
             ++m_statistics.StaticEntries;
-            m_statistics.StaticInstances += world->InstanceCountOf(index);
+            m_statistics.StaticInstances += kept;
         }
     }
 
@@ -4766,6 +4833,9 @@ void main() {
         jsStatsObject.Set("staticEntriesOutside", static_cast<double>(m_statistics.StaticEntriesOutside));
         jsStatsObject.Set("staticEntriesRefused", static_cast<double>(m_statistics.StaticEntriesRefused));
         jsStatsObject.Set("staticInstances", static_cast<double>(m_statistics.StaticInstances));
+        jsStatsObject.Set("staticInstancesCulled", static_cast<double>(m_statistics.StaticInstancesCulled));
+        jsStatsObject.Set("staticInstanceGathers", static_cast<double>(m_statistics.StaticInstanceGathers));
+        jsStatsObject.Set("staticInstanceFallbacks", static_cast<double>(m_statistics.StaticInstanceFallbacks));
     }
 
     void NativeEngine::BeginFrame(const Napi::CallbackInfo&)

@@ -215,6 +215,8 @@ namespace Babylon
         void SetStaticSelection(NativeDataStream::Reader& data);
         void SetStaticAreas(NativeDataStream::Reader& data);
         void DrawStatic(NativeDataStream::Reader& data);
+        void DrawStaticInstances(NativeDataStream::Reader& data);
+        void DrawStaticEntries(NativeDataStream::Reader& data, bool cullInstances);
         void DeleteStaticWorld(NativeDataStream::Reader& data);
         // Why a static draw cannot be made with what is bound (StaticRefusal), with the program's binding
         // when it can.
@@ -413,6 +415,7 @@ namespace Babylon
         };
         // Kept between static draws, so a draw allocates nothing once they have grown.
         std::vector<uint32_t> m_staticDrawn{};
+        std::vector<uint32_t> m_staticKept{};
         std::vector<Sf2StaticAttribute> m_staticAttributes{};
         std::vector<Sf2StaticBuiltIn> m_staticBuiltIns{};
 
@@ -432,7 +435,9 @@ namespace Babylon
             uint64_t FloatTextureUpdates{};
             // Static draw commands and those refused whole, with the last refusal (StaticRefusal); the
             // entries they drew, left in hidden areas, left outside their planes, and refused for a stream
-            // their geometry lacks; and the instances drawn.
+            // their geometry lacks; and the instances drawn. With COMMAND_DRAWSTATICINSTANCES besides: the
+            // instances left outside the planes inside the entries drawn, the entries drawn from a gathered
+            // buffer, and those drawn whole because the frame's transient buffer was short.
             uint64_t StaticDraws{};
             uint64_t StaticRefused{};
             uint32_t LastStaticRefusal{};
@@ -441,6 +446,9 @@ namespace Babylon
             uint64_t StaticEntriesOutside{};
             uint64_t StaticEntriesRefused{};
             uint64_t StaticInstances{};
+            uint64_t StaticInstancesCulled{};
+            uint64_t StaticInstanceGathers{};
+            uint64_t StaticInstanceFallbacks{};
             // Time spent decoding and executing command streams in submitCommands.
             std::chrono::steady_clock::duration CommandDecode{};
         };
